@@ -1,8 +1,161 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Академия продаж LADA</title><style>body{background:#191b20;color:#eee;font:16px system-ui;margin:auto;max-width:1000px;padding:24px}h1,h2{color:#ff812e}section{background:#292c32;padding:20px;border-radius:12px;margin:16px 0}input,select,textarea,button{box-sizing:border-box;font:inherit;padding:12px;border-radius:7px;border:1px solid #666;margin:5px 0;background:#202228;color:white}input,select,textarea{width:100%}button{background:#b94d0a;cursor:pointer;margin-right:8px}textarea{min-height:130px}pre{white-space:pre-wrap;overflow-wrap:anywhere}label{display:block;margin-top:8px}small{color:#bbb}article{border-top:1px solid #666;padding:12px 0}</style><h1>LADA · Академия продаж</h1><p>Автокласс РДС · Техническая версия</p><div id="status" role="status"></div><section id="login"><h2>Вход</h2><form id="auth"><input name="email" type="email" placeholder="Электронная почта" required><input name="password" type="password" placeholder="Пароль" required><button>Войти</button></form></section><main id="app" hidden><p id="who"></p><button id="logout">Выйти</button><section><h2>Новая тренировка</h2><form id="training"><div id="sellerbox"></div><label>Направление<select name="direction"><option>Полный цикл продажи</option><option>Выявление потребностей</option><option>Презентация</option><option>Возражения</option><option>Трейд-ин</option><option>Кредит</option><option>Телефонный звонок</option><option>Закрытие сделки</option></select></label><label>Модель<select name="car_model"><option>Granta</option><option>Vesta</option><option>Iskra</option><option>Largus</option><option>Niva Legend</option><option>Niva Travel</option><option>Случайная</option></select></label><label>Сложность<select name="difficulty"><option>Лёгкая</option><option>Средняя</option><option>Высокая</option><option>Случайная</option></select></label><label>Покупатель<select name="customer_type"><option>Случайный</option><option>Семейный</option><option>Рациональный</option><option>Недоверчивый</option><option>Сравнивает конкурентов</option><option>Ограниченный бюджет</option></select></label><label>Лимит реплик продавца<select name="reply_limit"><option>15</option><option>25</option><option>40</option><option>60</option><option value="">До логического завершения</option></select></label><label>Формат<select name="game_format"><option>Текст</option><option>Голос</option></select></label><button type="button" id="generate">Сформировать промт</button><textarea id="prompt" readonly></textarea><button type="button" id="copy">Копировать промт</button><a href="https://chatgpt.com/" target="_blank" rel="noopener" style="color:#ffab70">Открыть ChatGPT</a><label>Полный диалог<textarea name="dialogue" required></textarea></label><label>Итог игры<input name="outcome" placeholder="Итог по фактическому диалогу"></label><button>Отправить результат</button></form></section><section><h2>История тренировок</h2><button id="refresh">Обновить</button><div id="history"></div></section><section><h2>Задания</h2><div id="assignments"></div></section><section><h2>Планы обучения</h2><div id="plans"></div></section><section><h2>Статистика подтверждённых оценок</h2><div id="stats"></div></section></main><script type="module">
-import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-const db=createClient('https://ywyiemypzojrfsizxyuh.supabase.co','sb_publishable_Qo7Rmr9L_ctJBjx6n_OzGg_A0JdnT05');const $=id=>document.getElementById(id);let profile,people=[],snapshot;const msg=s=>$('status').textContent=s;const check=r=>{if(r.error)throw Error(r.error.message);return r.data};const safe=fn=>async e=>{try{await fn(e)}catch(err){msg(err.message)}};function node(parent,tag,text){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n}function formdata(){return Object.fromEntries(new FormData($('training')))}
-$('auth').onsubmit=safe(async e=>{e.preventDefault();check(await db.auth.signInWithPassword(Object.fromEntries(new FormData(e.target))));e.target.reset();await start()});$('logout').onclick=safe(async()=>{check(await db.auth.signOut());location.reload()});async function start(){const user=check(await db.auth.getUser()).user;if(!user)return;profile=check(await db.from('profiles').select('*').eq('id',user.id).single());people=check(await db.from('profiles').select('id,full_name,role'));$('who').textContent=profile.full_name+' · '+(profile.role==='admin'?'РОП':'Продавец');$('login').hidden=true;$('app').hidden=false;if(profile.role==='admin'){const s=document.createElement('select');s.name='seller_id';for(const p of people.filter(p=>p.role==='seller'))s.add(new Option(p.full_name,p.id));$('sellerbox').replaceChildren(s)}await refresh()}
-$('generate').onclick=()=>{const f=formdata();snapshot={...f,seller_id:f.seller_id||profile.id,reply_limit:f.reply_limit?Number(f.reply_limit):null};delete snapshot.dialogue;delete snapshot.outcome; $('prompt').value=`Ты реалистичный покупатель LADA. Ролевая игра без подсказок продавцу. Направление: ${f.direction}; модель: ${f.car_model}; сложность: ${f.difficulty}; тип: ${f.customer_type}; формат: ${f.game_format}. Создай скрытую непротиворечивую легенду: бюджет, потребности, текущий автомобиль, сроки, конкуренты сопоставимой стоимости. Не раскрывай всё сразу, отвечай естественно, меняй отношение по качеству работы продавца. Не подсказывай и не оценивай до конца. Заверши при логическом исходе либо ${f.reply_limit? 'после '+f.reply_limit+' реплик продавца':'при естественном завершении переговоров'}. В конце явно напиши ИГРА ЗАВЕРШЕНА, фактический итог и предложи передать полный диалог РОПу. Не выдумывай конкурсные баллы. Начни с первой реплики покупателя.`};$('copy').onclick=safe(async()=>{if(!$('prompt').value)throw Error('Сначала сформируйте промт');await navigator.clipboard.writeText($('prompt').value);msg('Промт скопирован')});$('training').onsubmit=safe(async e=>{e.preventDefault();if(!snapshot)throw Error('Сначала сформируйте промт');const f=formdata();for(const k of ['direction','car_model','difficulty','customer_type','game_format'])if(f[k]!==snapshot[k])throw Error('Параметры изменились: сформируйте промт заново');if((f.seller_id||profile.id)!==snapshot.seller_id||(f.reply_limit?Number(f.reply_limit):null)!==snapshot.reply_limit)throw Error('Параметры изменились');check(await db.from('trainings').insert({...snapshot,prompt:$('prompt').value,dialogue:f.dialogue,outcome:f.outcome}));e.target.reset();$('prompt').value='';snapshot=null;msg('Результат сохранён');await refresh()});$('refresh').onclick=safe(refresh);
-async function refresh(){const ts=check(await db.from('trainings').select('*').order('created_at',{ascending:false}));const rs=check(await db.from('reviews').select('*').eq('confirmed',true));const name=id=>people.find(p=>p.id===id)?.full_name||'Сотрудник';$('history').replaceChildren();for(const t of ts){const a=node($('history'),'article','');node(a,'strong',name(t.seller_id)+' · '+t.car_model+' · '+t.direction);node(a,'p',new Date(t.created_at).toLocaleString('ru-RU'));const d=document.createElement('details');node(d,'summary','Диалог');node(d,'pre',t.dialogue||'');a.append(d);for(const r of rs.filter(r=>r.training_id===t.id)){node(a,'p',`Оценка: ${r.score} / ${r.max_score}`);node(a,'pre',[r.strengths,r.mistakes,r.recommendations,r.manager_actions].filter(Boolean).join('\n'))}}if(!ts.length)node($('history'),'p','Нет тренировок');for(const [id,table] of [['assignments','assignments'],['plans','learning_plans']]){const rows=check(await db.from(table).select('*'));$(id).replaceChildren();for(const r of rows)node($(id),'article',[name(r.seller_id),r.title||r.skill,r.description||r.task,r.success_criteria,r.due_date,r.status].filter(Boolean).join(' · '));if(!rows.length)node($(id),'p','Нет записей')} $('stats').replaceChildren();for(const p of people.filter(p=>p.role==='seller')){const ids=new Set(ts.filter(t=>t.seller_id===p.id).map(t=>t.id));const rr=rs.filter(r=>ids.has(r.training_id)&&Number(r.max_score)>0);node($('stats'),'p',`${p.full_name}: тренировок ${ids.size}; подтверждённых оценок ${rr.length}; средний результат ${rr.length?(rr.reduce((s,r)=>s+100*Number(r.score)/Number(r.max_score),0)/rr.length).toFixed(1)+'%':'—'}`)}}
-const session=check(await db.auth.getSession());if(session.session)await safe(start)();
-</script></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://ywyiemypzojrfsizxyuh.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Академия продаж · Автокласс РДС LADA</title>
+  <link rel="stylesheet" href="assets/academy.css">
+  <script defer src="assets/supabase.js"></script>
+  <script type="module" src="assets/academy.mjs"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">LADA</span><span>Автокласс РДС<small>Академия продаж</small></span></div>
+      <div id="account" class="account" hidden><span id="who"></span><button id="logout" type="button" class="quiet">Выйти</button></div>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <section id="login" class="login-layout" aria-labelledby="login-title">
+      <div class="login-intro">
+        <p class="eyebrow">Отдел продаж LADA</p>
+        <h1>Академия<br>продаж</h1>
+        <p class="lede">Ролевые тренировки, разбор диалогов и индивидуальные планы развития продавцов.</p>
+      </div>
+      <div class="panel login-panel">
+        <h2 id="login-title">Вход в академию</h2>
+        <form id="auth" class="stack">
+          <label>Электронная почта<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+          <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+          <button type="submit">Войти</button>
+        </form>
+      </div>
+    </section>
+    <noscript><p class="empty">Включите JavaScript в браузере для работы академии.</p></noscript>
+    <div id="app" hidden>
+      <div class="page-head">
+        <div><p class="eyebrow">Академия продаж</p><h1 id="page-title" tabindex="-1">Обзор</h1></div>
+        <button id="refresh" type="button" class="quiet">Обновить данные</button>
+      </div>
+      <nav id="nav" class="navigation" aria-label="Кабинет">
+        <button type="button" data-view="overview" aria-current="page">Обзор</button>
+        <button type="button" data-view="game">Новая тренировка</button>
+        <button type="button" data-view="history">История</button>
+        <button type="button" data-view="tasks">Задания и планы</button>
+        <button type="button" data-view="analytics">Статистика</button>
+      </nav>
+      <section id="overview" class="view stack" aria-label="Обзор">
+        <div id="metrics" class="metrics"></div>
+        <div class="dashboard-grid">
+          <section class="panel stack"><div class="panel-head"><h2 id="overview-work-title">Текущая работа</h2></div><div id="overview-work" class="stack"></div></section>
+          <section class="panel stack"><div class="panel-head"><h2>Последние тренировки</h2></div><div id="overview-history" class="stack"></div></section>
+        </div>
+      </section>
+      <section id="game" class="view dashboard-grid" aria-label="Новая тренировка" hidden>
+        <section class="panel stack">
+          <div class="panel-head"><div><p class="eyebrow">Тренажёр</p><h2>Игра для продавца 2.0</h2></div></div>
+          <form id="parameters" class="stack">
+            <div id="selected-task" class="info" hidden></div>
+            <div class="form-grid">
+              <label id="game-seller-field" hidden>Продавец<select name="seller_id" id="game-seller"></select></label>
+              <label>Направление<select name="direction"></select></label>
+              <label>Модель<select name="car_model"></select></label>
+              <label>Сложность<select name="difficulty"></select></label>
+              <label>Тип покупателя<select name="customer_type"></select></label>
+              <label>Реплики продавца<select name="reply_limit"></select></label>
+              <label>Формат<select name="game_format"></select></label>
+            </div>
+            <div class="actions">
+              <button type="submit" id="generate">Сформировать промт</button>
+              <button type="button" class="quiet" id="assign-game" hidden>Назначить продавцу</button>
+              <button type="button" class="quiet" id="clear-task" hidden>Начать другую тренировку</button>
+            </div>
+          </form>
+          <div id="prompt-tools" class="stack" hidden>
+            <label>Промт для ChatGPT<textarea id="prompt" readonly rows="8"></textarea></label>
+            <div class="actions"><button id="copy" type="button">Скопировать промт</button><a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a></div>
+            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. После игры скопируйте весь диалог и итог.</p>
+          </div>
+        </section>
+        <section class="panel stack">
+          <h2>Результат игры продавца</h2>
+          <p class="muted">Вставьте полный учебный диалог с обеими ролями. Используйте вымышленные данные покупателей.</p>
+          <form id="result" class="stack">
+            <label>Полный диалог<textarea name="dialogue" minlength="12" maxlength="250000" rows="9" required placeholder="Покупатель: …&#10;Продавец: …"></textarea></label>
+            <label>Итог игры<textarea name="outcome" rows="2" maxlength="2000" placeholder="Например, договорились о тест-драйве"></textarea></label>
+            <label>Отчёт ChatGPT<textarea name="academy_report" rows="3" maxlength="25000" placeholder="Если сформирован"></textarea></label>
+            <label>Ссылка на учебный чат<input name="academy_shared_url" type="url" maxlength="170" placeholder="https://chatgpt.com/share/…"><small>Необязательно. По опубликованной ссылке диалог доступен любому, у кого она есть.</small></label>
+            <button type="submit" id="submit-result">Отправить результат</button>
+          </form>
+        </section>
+      </section>
+      <section id="history" class="view stack" aria-label="История" hidden>
+        <div class="panel stack">
+          <div class="panel-head"><h2>Тренировки и разборы</h2><span class="muted" id="history-count"></span></div>
+          <div class="form-grid">
+            <label id="history-seller-field" hidden>Продавец<select id="history-seller"></select></label>
+            <label>Статус<select id="history-status"><option value="">Все результаты</option><option value="pending">Ожидает разбора</option><option value="reviewed">Разобрано</option></select></label>
+          </div>
+          <div id="history-list" class="stack"></div>
+        </div>
+      </section>
+      <section id="tasks" class="view stack" aria-label="Задания и планы" hidden>
+        <div class="panel stack">
+          <div class="panel-head"><h2>Задания и планы тренировок</h2><button id="new-task" class="quiet" type="button" hidden>Создать задание или план</button></div>
+          <div class="form-grid">
+            <label id="task-seller-field" hidden>Продавец<select id="task-seller"></select></label>
+            <label>Статус<select id="task-status"><option value="">Все</option><option value="open">В работе</option><option value="done">Выполнено</option></select></label>
+          </div>
+          <div id="task-list" class="stack"></div>
+        </div>
+      </section>
+      <section id="analytics" class="view stack" aria-label="Статистика" hidden>
+        <div class="panel stack"><div class="panel-head"><h2 id="analytics-title">Статистика</h2></div><div id="team-stats"></div></div>
+        <div class="panel stack"><div class="panel-head"><h2>Матрица компетенций</h2></div><p class="muted">Средний результат по оценённым критериям каждого этапа без критических штрафов. Пустая ячейка означает, что этап пока не оценён.</p><div id="matrix"></div></div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="detail-title">Результат тренировки</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="detail-content" class="stack"></div>
+    </div>
+  </dialog>
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="review-title">Разбор результата</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="review-context" class="stack"></div>
+      <form id="review-form" class="stack">
+        <label>Формат разбора<select id="review-mode"><option value="notes">Разбор без баллов</option><option value="score">Оценка по конкурсному листу</option></select></label>
+        <div id="review-scoring" class="stack" hidden></div>
+        <label>Что получилось<textarea name="strengths" rows="2" maxlength="8000"></textarea></label>
+        <label>Ошибки и упущенные возможности<textarea name="mistakes" rows="2" maxlength="8000"></textarea></label>
+        <label>Конкретные действия продавца<textarea name="recommendations" rows="3" maxlength="8000" required></textarea></label>
+        <label>Действия РОПа<textarea name="manager_actions" rows="3" maxlength="8000" required></textarea></label>
+        <p class="form-error" id="review-error" role="alert" hidden></p>
+        <button type="submit">Сохранить разбор</button>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="task-dialog-title">Новое задание</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <form id="task-form" class="stack">
+        <div class="form-grid"><label>Продавец<select name="seller_id" id="task-owner" required></select></label><label>Тип<select id="task-kind" name="kind"><option value="task">Задание</option><option value="plan">Индивидуальный план</option><option value="training">Тренировка</option></select></label></div>
+        <div id="task-parameters" class="info" hidden></div>
+        <label>Название<input name="title" maxlength="180" required></label>
+        <label>Действия<textarea name="description" rows="4" maxlength="12000"></textarea></label>
+        <label>Критерий выполнения<textarea name="success_criteria" rows="2" maxlength="4000"></textarea></label>
+        <label>Срок<input name="due_date" type="date"></label>
+        <p class="form-error" id="task-error" role="alert" hidden></p>
+        <button type="submit">Сохранить назначение</button>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>
