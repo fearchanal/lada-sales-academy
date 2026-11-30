@@ -1,7 +1,7 @@
 import {
-  options, defaults, buildPrompt, buildReviewPrompt, prepareReviewReport,
+  options, defaults, directions, buildPrompt, prepareReviewReport,
   sharedChatUrl, scoringCriteria, scoringPenalties, reportDetails
-} from './training.mjs?v=training-plan';
+} from './training.mjs?v=final-report';
 import {
   stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
 } from './progress.mjs?v=training-plan';
@@ -470,7 +470,6 @@ function resetGame() {
   $('game-seller').disabled = false;
   $('prompt-tools').hidden = true;
   $('prompt').value = '';
-  clearReviewPrompt();
   for (const name of Object.keys(options)) {
     const select = field($('parameters'), name);
     select.disabled = false;
@@ -481,7 +480,6 @@ function resetGame() {
 
 function loadAssignment(item) {
   state.task = item;
-  clearReviewPrompt();
   state.generated = null;
   state.resultRequest = null;
   $('prompt-tools').hidden = true;
@@ -502,7 +500,11 @@ function loadAssignment(item) {
 
 function generateGame() {
   const game = getGame();
-  state.generated = { ...game, prompt: buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }) };
+  if (directions[game.params.direction] && !scoringCriteria(state.rubric, game.params.direction).length) {
+    throw new Error('Не удалось загрузить конкурсный лист. Обновите данные и сформируйте промт ещё раз.');
+  }
+  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric);
+  state.generated = { ...game, prompt };
   $('prompt').value = state.generated.prompt;
   $('prompt-tools').hidden = false;
 }
@@ -512,30 +514,6 @@ function invalidateGame() {
   state.resultRequest = null;
   $('prompt-tools').hidden = true;
   $('prompt').value = '';
-  clearReviewPrompt();
-}
-
-function clearReviewPrompt() {
-  $('review-prompt-field').hidden = true;
-  $('review-prompt').value = '';
-}
-
-async function copyReviewPrompt() {
-  if (!state.generated) throw new Error('Сначала сформируйте промт игры для этой тренировки.');
-  const dialogue = field($('result'), 'dialogue').value.trim();
-  if (dialogue.length < 12) throw new Error('Сначала вставьте полный учебный диалог.');
-  const prompt = buildReviewPrompt(state.generated.params, dialogue, state.rubric);
-  try {
-    await navigator.clipboard.writeText(prompt);
-    clearReviewPrompt();
-    notice('Запрос скопирован. Отправьте его в ChatGPT, затем вставьте ответ в поле «Разбор ChatGPT».');
-  } catch {
-    $('review-prompt-field').hidden = false;
-    $('review-prompt').value = prompt;
-    $('review-prompt').focus();
-    $('review-prompt').select();
-    notice('Запрос выделен. Скопируйте его с клавиатуры.');
-  }
 }
 
 async function submitResult() {
@@ -577,7 +555,7 @@ async function submitResult() {
     await refresh();
     notice(report.structured
       ? 'Диалог и разбор сохранены. Результат доступен РОПу.'
-      : 'Диалог и текстовый разбор сохранены. Баллы учитываются из отчёта, созданного по запросу Академии.');
+      : 'Диалог и текстовый разбор сохранены. Для подсчёта баллов нужен итоговый блок отчёта из ChatGPT.');
   } catch {
     notice('Результат сохранён. Историю можно обновить кнопкой «Обновить данные».');
   }
@@ -1072,12 +1050,8 @@ $('copy').addEventListener('click', event => run(event, async () => {
     notice('Промт выделен. Скопируйте его с клавиатуры.');
   }
 }, $('copy')));
-$('copy-review-prompt').addEventListener('click', event => run(event, copyReviewPrompt, $('copy-review-prompt')));
 $('result').addEventListener('submit', event => run(event, submitResult));
-$('result').addEventListener('input', event => {
-  state.resultRequest = null;
-  if (event.target.name === 'dialogue') clearReviewPrompt();
-});
+$('result').addEventListener('input', () => { state.resultRequest = null; });
 $('review-form').addEventListener('submit', event => run(event, saveReview, event.submitter, $('review-error')));
 $('task-form').addEventListener('input', () => { if (state.taskDraft) state.taskDraft.requestId = null; });
 $('task-form').addEventListener('submit', event => run(event, saveTask, event.submitter, $('task-error')));

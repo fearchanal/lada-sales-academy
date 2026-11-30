@@ -9,7 +9,7 @@
   <title>Академия продаж · Автокласс РДС LADA</title>
   <link rel="stylesheet" href="assets/academy.css?v=training-plan">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=training-plan"></script>
+  <script type="module" src="assets/academy.mjs?v=final-report"></script>
 </head>
 <body>
   <header class="masthead">
@@ -83,21 +83,16 @@
           <div id="prompt-tools" class="stack" hidden>
             <label>Промт для ChatGPT<textarea id="prompt" readonly rows="8"></textarea></label>
             <div class="actions"><button id="copy" type="button">Скопировать промт</button><a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a></div>
-            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. После игры перенесите весь диалог в Академию.</p>
+            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. В финале ChatGPT сам выдаст разбор.</p>
           </div>
         </section>
         <section class="panel stack">
           <h2 id="submit-title" tabindex="-1">Результат игры продавца</h2>
-          <p class="muted">Вставьте полный учебный диалог, затем перенесите разбор из ChatGPT. Используйте вымышленные данные покупателей.</p>
+          <p class="muted">После игры перенесите сюда полный диалог и готовый разбор. Используйте вымышленные данные покупателей.</p>
           <form id="result" class="stack">
             <label>Полный диалог<textarea name="dialogue" minlength="12" maxlength="250000" rows="9" required placeholder="Покупатель: …&#10;Продавец: …"></textarea></label>
-            <div class="stack">
-              <button type="button" class="quiet" id="copy-review-prompt">Скопировать запрос на разбор</button>
-              <p class="muted">Отправьте запрос в ChatGPT и вставьте полученный ответ целиком в поле «Разбор ChatGPT».</p>
-              <label id="review-prompt-field" hidden>Запрос на разбор<textarea id="review-prompt" rows="4" readonly></textarea></label>
-            </div>
             <label>Итог игры<textarea name="outcome" rows="2" maxlength="2000" placeholder="Например, договорились о тест-драйве"></textarea></label>
-            <label>Разбор ChatGPT<textarea name="academy_report" rows="5" maxlength="25000" placeholder="Вставьте ответ ChatGPT целиком" required></textarea></label>
+            <label>Разбор ChatGPT<textarea name="academy_report" rows="5" maxlength="25000" placeholder="Вставьте финальный ответ ChatGPT или итоговый блок отчёта" required></textarea></label>
             <label>Ссылка на учебный чат<input name="academy_shared_url" type="url" maxlength="170" placeholder="https://chatgpt.com/share/…"><small>Необязательно. По опубликованной ссылке диалог доступен любому, у кого она есть.</small></label>
             <button type="submit" id="submit-result">Отправить результат</button>
           </form>
