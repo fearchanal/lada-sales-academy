@@ -42,6 +42,11 @@ const dateOnly = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium', timeZone: 'Europe/Moscow'
 });
 const numeric = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+// The published sample belongs to a fictional seller and is displayed locally.
+const sampleWorkbooks = {
+  id: 'bac80dd3-5428-4efb-8ec4-2ebfe9c0da06',
+  sellerId: '11000000-0000-0000-0000-000000000002'
+};
 const scoreColumns = 'training_id,score,max_score,base_score,stage_scores,rubric_id,criterion_marks';
 const viewNames = {
   overview: 'Обзор',
@@ -537,6 +542,10 @@ async function submitExcelResult() {
   const { id, settings, dialogue, report } = await readResultWorkbooks(fields.dialogue_file, fields.review_file);
   if (state.sessionVersion !== sessionVersion) return;
   const { sellerId, taskId, params, rubricId } = settings;
+  if (id === sampleWorkbooks.id && sellerId === sampleWorkbooks.sellerId && taskId === null) {
+    showSampleResult(params, dialogue, report);
+    return;
+  }
   if (admin() ? !sellers().some(seller => seller.id === sellerId) : state.profile?.id !== sellerId) {
     throw new Error('В файлах указан другой продавец. Войдите под его учётной записью или выберите его файлы.');
   }
@@ -548,6 +557,18 @@ async function submitExcelResult() {
   }
   const prompt = generated?.prompt ?? buildPrompt({ ...params, seller_name: sellerName(sellerId) }, rubric, { id, ...settings });
   await saveResult({ id, sellerId, taskId, params, prompt }, dialogue, report);
+}
+
+function showSampleResult(params, dialogue, report) {
+  const content = $('detail-content');
+  const training = {
+    ...params, seller_name: 'Учебный продавец', dialogue,
+    academy_report: report.text, outcome: report.outcome
+  };
+  content.replaceChildren(element('p', 'Учебный пример. Результат открыт для просмотра и не добавлен в историю отдела.', 'info'));
+  addSource(content, training, false, false);
+  renderReview(content, JSON.parse(report.text), false, training, true);
+  $('detail-dialog').showModal();
 }
 
 async function saveResult(game, dialogue, report, outcome = '', url = null) {
@@ -635,7 +656,7 @@ async function trainingResult(id) {
 }
 
 function addSource(parent, training, expand = false, includeReport = true) {
-  const meta = `${sellerName(training.seller_id)} · ${summarize(training)}`;
+  const meta = `${training.seller_name ?? sellerName(training.seller_id)} · ${summarize(training)}`;
   const { turn_offsets: offsets } = reportDetails(training.academy_report);
   parent.append(element('p', meta, 'muted'));
   labeledText(parent, 'Итог игры', training.outcome, Boolean(offsets));
