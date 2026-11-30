@@ -100,3 +100,9 @@ td .muted { white-space: nowrap; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .metric { padding: .75rem; }
 }
+.matrix-key { display: flex; flex-wrap: wrap; gap: .45rem .95rem; list-style: none; padding: 0; margin: 0; font-size: .88rem; }
+.level-strong { color: #a7ddae; }
+.level-develop { color: #ffe189; }
+.level-weak { color: #ffc1af; }
+#matrix td { min-width: 7rem; }
+#matrix td span { display: block; }

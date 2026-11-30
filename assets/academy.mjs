@@ -1,7 +1,10 @@
 import {
   options, defaults, buildPrompt, buildReviewPrompt, prepareReviewReport,
-  sharedChatUrl, scoringCriteria, scoringPenalties
-} from './training.mjs?v=chatgpt-reports';
+  sharedChatUrl, scoringCriteria, scoringPenalties, reportDetails
+} from './training.mjs?v=training-plan';
+import {
+  stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
+} from './progress.mjs?v=training-plan';
 
 const $ = id => document.getElementById(id);
 const db = globalThis.supabase?.createClient(
@@ -39,10 +42,7 @@ const dateOnly = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium', timeZone: 'Europe/Moscow'
 });
 const numeric = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-const stageNames = [
-  'Контакт', 'Выявление потребностей', 'Презентация', 'Конкурентная работа', 'Тест-драйв',
-  'Trade-in', 'Кредит / финпродукты', 'Переговоры / торг', 'Закрытие', 'Общие компетенции'
-];
+const scoreColumns = 'training_id,score,max_score,base_score,stage_scores,rubric_id,criterion_marks';
 const viewNames = {
   overview: 'Обзор',
   game: 'Новая тренировка',
@@ -145,7 +145,7 @@ function updatePeople() {
   const list = sellers().map(person => [person.id, person.full_name]);
   for (const id of ['game-seller', 'task-owner']) replaceOptions($(id), list);
   for (const id of ['history-seller', 'task-seller']) replaceOptions($(id), [['', 'Все продавцы'], ...list]);
-  for (const id of ['game-seller-field', 'history-seller-field', 'task-seller-field', 'new-task']) {
+  for (const id of ['game-seller-field', 'history-seller-field', 'task-seller-field', 'new-task', 'quick-plan', 'export-history']) {
     $(id).hidden = !admin();
   }
   $('assign-game').hidden = !admin() || Boolean(state.task);
@@ -169,13 +169,13 @@ async function refresh() {
   const result = await Promise.all([
     pageRows('profiles', 'id,full_name,role', ['id']),
     pageRows('trainings', 'id,seller_id,direction,car_model,difficulty,customer_type,reply_limit,game_format,outcome,created_at,academy_task_id', ['created_at','id']),
-    pageRows('academy_evaluations', 'training_id,score,max_score,base_score,stage_scores,updated_at', ['updated_at','training_id']),
+    pageRows('academy_evaluations', scoreColumns, ['updated_at','training_id']),
     pageRows('reviews', 'training_id,score,max_score,reviewed_at', ['reviewed_at','training_id'], query => query.eq('confirmed', true)),
     pageRows('academy_tasks', '*', ['created_at','id']),
     pageRows('assignments', '*', ['created_at','id']),
     pageRows('learning_plans', '*', ['created_at','id']),
     pageRows('academy_rubrics', '*', ['version_at','id']),
-    pageRows('academy_chatgpt_evaluations', 'training_id,score,max_score,base_score,stage_scores', ['updated_at','training_id']),
+    pageRows('academy_chatgpt_evaluations', scoreColumns, ['updated_at','training_id']),
     pageRows('trainings', 'id', ['id'], query => query.not('academy_report', 'is', null))
   ]);
   if (sessionVersion !== state.sessionVersion || refreshVersion !== state.refreshVersion) return;
@@ -299,6 +299,8 @@ function taskCard(item) {
   if (item.source_training_id) {
     actions.append(action('Связанный результат', () => openDetail(item.source_training_id)));
   }
+  const completedTraining = state.trainings.find(training => training.academy_task_id === item.id);
+  if (completedTraining) actions.append(action('Результат тренировки', () => openDetail(completedTraining.id)));
   if (!item.done && !item.legacy) {
     if (item.kind === 'training') {
       actions.append(action('Открыть тренировку', () => loadAssignment(item)));
@@ -377,7 +379,12 @@ function tableInto(id, headers, rows) {
     const th = element('th', label);
     th.scope = 'row';
     tr.append(th);
-    for (const value of cells) tr.append(element('td', value));
+    for (const value of cells) {
+      const td = element('td');
+      if (value instanceof Node) td.append(value);
+      else td.textContent = value;
+      tr.append(td);
+    }
   }
   wrapper.append(table);
   $(id).replaceChildren(wrapper);
@@ -386,34 +393,54 @@ function tableInto(id, headers, rows) {
 function renderAnalytics() {
   $('analytics-title').textContent = admin() ? 'Статистика отдела' : 'Моя статистика';
   const members = sellers();
-  const summary = [];
-  const matrix = [];
-  for (const person of members) {
+  const summary = members.map(person => {
     const trainings = state.trainings.filter(training => training.seller_id === person.id);
+    const scored = trainings.map(evaluationForStats).filter(Boolean);
     const full = trainings.filter(training => training.direction === 'Полный цикл продажи')
       .map(evaluationForStats).filter(review => Number(review?.max_score) === 100);
-    const average = full.length ? numeric.format(full.reduce((total, review) => total + Number(review.score), 0) / full.length) : '—';
+    const average = full.length ? full.reduce((total, review) => total + Number(review.score), 0) / full.length : null;
     const recent = full.slice(0, 3).reverse().map(review => `${numeric.format(review.score)} (${review.source})`).join(' → ') || '—';
-    summary.push([person.full_name, trainings.length, trainings.filter(training => state.reportIds.has(training.id)).length,
-      trainings.filter(evaluationForStats).length, full.length, average, recent]);
-    const stages = new Map();
-    for (const training of trainings) {
-      const review = evaluationForStats(training);
-      for (const [name, totals] of Object.entries(review?.stage_scores ?? {})) {
-        const aggregate = stages.get(name) ?? { score: 0, max: 0 };
-        aggregate.score += Number(totals.score);
-        aggregate.max += Number(totals.max);
-        stages.set(name, aggregate);
-      }
-    }
-    matrix.push([person.full_name, ...stageNames.map(name => {
-      const result = stages.get(name);
-      return result?.max ? `${numeric.format(100 * result.score / result.max)}%` : '—';
-    })]);
-  }
+    return { name: person.full_name, average, row: [person.full_name, trainings.length,
+      trainings.filter(training => state.reportIds.has(training.id)).length, scored.length,
+      full.length, average == null ? '—' : numeric.format(average), recent],
+      totals: competenceTotals(scored, state.rubricVersions) };
+  });
   tableInto('team-stats', ['Продавец','Игры','Разборы ChatGPT','Оценок с баллами','Из них за полный цикл',
-    'Средний балл за полный цикл','Последние баллы за полный цикл'], summary);
-  tableInto('matrix', ['Продавец', ...stageNames], matrix);
+    'Средний балл за полный цикл','Последние баллы за полный цикл'],
+    [...summary].sort((a,b) => (b.average ?? -1) - (a.average ?? -1)).map(person => person.row));
+  const matrix = [...stages, ...Object.keys(additionalSkills)].map(name => [name, ...summary.map(person => {
+    const total = person.totals.get(name);
+    if (!total?.max) return '—';
+    const percent = 100 * total.score / total.max;
+    const style = percent >= 85 ? 'level-strong' : percent >= 75 ? 'level-develop' : 'level-weak';
+    const cell = element('div', undefined, style);
+    cell.append(element('strong', `${numeric.format(percent)}%`), element('span', competenceLevel(percent)));
+    return cell;
+  })]);
+  tableInto('matrix', ['Навык', ...summary.map(person => person.name)], matrix);
+}
+
+function exportHistory() {
+  if (!admin()) return;
+  const rows = [['Дата (МСК)', 'Продавец', 'Модель', 'Направление', 'Сложность', 'Итог игры',
+    'Балл', 'Максимум', 'Источник оценки', 'Повтор по тренировке']];
+  for (const training of state.trainings) {
+    const evaluation = evaluationForStats(training) ?? state.legacyReviews.get(training.id);
+    const assignment = state.tasks.find(item => item.id === training.academy_task_id);
+    const previous = state.trainings.find(item => item.id === assignment?.source_training_id);
+    rows.push([training.created_at ? dateTime.format(new Date(training.created_at)) : '',
+      sellerName(training.seller_id), training.car_model, training.direction, training.difficulty,
+      training.outcome, evaluation?.score ?? '', evaluation?.max_score ?? '', evaluation?.source ?? (evaluation ? 'Ранее сохранённая оценка' : ''),
+      previous?.created_at ? dateTime.format(new Date(previous.created_at)) : '']);
+  }
+  const url = URL.createObjectURL(new Blob([spreadsheetCsv(rows)], { type: 'text/csv;charset=utf-8' }));
+  const link = element('a');
+  link.href = url;
+  link.download = 'lada-training-history.csv';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function summarize(parameters) {
@@ -475,7 +502,7 @@ function loadAssignment(item) {
 
 function generateGame() {
   const game = getGame();
-  state.generated = { ...game, prompt: buildPrompt(game.params) };
+  state.generated = { ...game, prompt: buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }) };
   $('prompt').value = state.generated.prompt;
   $('prompt-tools').hidden = false;
 }
@@ -526,7 +553,7 @@ async function submitResult() {
   if (!report.text) throw new Error('Вставьте разбор ChatGPT целиком.');
   const submission = {
     ...current.params, seller_id: current.sellerId, prompt: generated.prompt, dialogue,
-    outcome: fields.outcome.trim() || null, academy_report: report.text,
+    outcome: fields.outcome.trim() || report.outcome || null, academy_report: report.text,
     academy_shared_url: url, academy_task_id: current.taskId
   };
   if (!state.resultRequest) state.resultRequest = crypto.randomUUID();
@@ -611,7 +638,7 @@ function renderReview(parent, review, legacy, training, imported = false) {
   if (imported) section.append(element('p', 'Отчёт загружен после тренировки.', 'muted'));
   const score = review.score != null && review.max_score != null;
   let title = score ? scoreLabel(review) : 'Разбор без баллов';
-  if (!imported && !legacy && score && training.direction === 'Полный цикл продажи' && Number(review.max_score) === 100) {
+  if (!legacy && score && training.direction === 'Полный цикл продажи' && Number(review.max_score) === 100) {
     title += ` · ${contestStatus(Number(review.score))}`;
   }
   section.append(element('strong', title));
@@ -625,9 +652,9 @@ function renderReview(parent, review, legacy, training, imported = false) {
     disclosure(section, 'Баллы по этапам', marks.join('\n'));
     if (imported) {
       const rubric = state.rubricVersions.get(review.rubric_id);
-      const facts = scoringCriteria(rubric, training.direction).map(criterion => {
+      const facts = scoringCriteria(rubric, training.direction).flatMap(criterion => {
         const mark = review.criterion_marks?.[criterion.id];
-        return `${criterion.title} · ${mark.percent}%\n${mark.evidence}`;
+        return mark ? [`${criterion.title} · ${mark.percent}%\n${mark.evidence}`] : [];
       });
       const penalties = scoringPenalties(rubric, training.direction)
         .filter(penalty => review.penalty_marks?.[penalty.id])
@@ -638,9 +665,38 @@ function renderReview(parent, review, legacy, training, imported = false) {
   }
   labeledText(section, 'Что получилось', review.strengths);
   labeledText(section, 'Ошибки и упущенные возможности', review.mistakes);
+  if (imported) {
+    const report = reportDetails(training.academy_report);
+    labeledText(section, 'Как можно было ответить', report.better_phrases);
+    labeledText(section, 'Тема следующей тренировки', report.next_training);
+  }
   labeledText(section, 'Действия продавца', review.recommendations);
   labeledText(section, imported ? 'Что может проверить РОП' : 'Действия РОПа', review.manager_actions);
   parent.append(section);
+}
+
+function addTrainingProgress(parent, training) {
+  const task = state.tasks.find(item => item.id === training.academy_task_id);
+  const earlier = state.trainings.find(item => item.id === task?.source_training_id) ??
+    state.trainings.slice(state.trainings.findIndex(item => item.id === training.id) + 1)
+      .find(item => item.seller_id === training.seller_id && item.direction === training.direction
+        && compareStages(evaluationForStats(item), evaluationForStats(training)).length);
+  if (earlier) {
+    const prior = evaluationForStats(earlier);
+    const current = evaluationForStats(training);
+    const comparison = compareStages(prior, current);
+    const heading = task?.source_training_id ? 'Повторная проверка' : 'Динамика к предыдущей сопоставимой игре';
+    const description = comparison.map(stage =>
+      `${stage.stage} — ${numeric.format(stage.previous)}% → ${numeric.format(stage.current)}%`);
+    if (comparison.length) description.push(`Источники оценок — ${prior.source} → ${current.source}.`);
+    else description.push('Сопоставление появится, когда у обеих игр будут оценены общие этапы.');
+    disclosure(parent, heading, description.join('\n'));
+  }
+  const followUps = groupedTasks().filter(item => item.source_training_id === training.id);
+  if (followUps.length) {
+    disclosure(parent, 'Назначения по этой игре', followUps.map(item =>
+      `${item.title} · ${item.done ? 'Выполнено' : 'В работе'} · ${formattedDate(item.due_date)}`).join('\n'));
+  }
 }
 
 async function openDetail(id) {
@@ -663,6 +719,7 @@ async function openDetail(id) {
   if (!report && !review && !legacy && !training.academy_report) {
     content.append(element('p', 'К этой тренировке разбор пока не приложен.', 'empty'));
   }
+  addTrainingProgress(content, training);
   if (admin()) {
     const actions = element('div', undefined, 'actions');
     actions.append(action(review ? 'Редактировать комментарий РОПа' : 'Добавить комментарий РОПа', async () => {
@@ -674,6 +731,13 @@ async function openDetail(id) {
       actions.append(action('Поставить задание', () => openTask({ training, review: source, kind: 'task' })));
       actions.append(action('Составить план', () => openTask({ training, review: source, kind: 'plan' })));
     }
+    actions.append(action('Назначить повторную игру', () => {
+      const params = Object.fromEntries(Object.keys(options).map(name => {
+        const value = training[name];
+        return [name, options[name].includes(String(value ?? '')) ? value : defaults[name]];
+      }));
+      openTask({ training, game: { params, sellerId: training.seller_id }, review: source });
+    }));
     content.append(actions);
   }
   if (!$('detail-dialog').open) $('detail-dialog').showModal();
@@ -859,12 +923,12 @@ async function saveReview() {
   }
 }
 
-function openTask({ game, training, review, kind = 'task' } = {}) {
+function openTask({ game, training, review, kind = 'task', suggestPlan = false } = {}) {
   if (!admin()) return;
   if (!sellers().length) throw new Error('Нет доступных продавцов.');
   const form = $('task-form');
   form.reset();
-  state.taskDraft = { game, training, requestId: null };
+  state.taskDraft = { game, training, suggestPlan, requestId: null };
   const type = $('task-kind');
   type.value = game ? 'training' : kind;
   type.options[2].hidden = !game;
@@ -874,9 +938,13 @@ function openTask({ game, training, review, kind = 'task' } = {}) {
   owner.disabled = Boolean(game || training);
   $('task-parameters').hidden = !game;
   $('task-parameters').textContent = game ? summarize(game.params) : '';
-  $('task-dialog-title').textContent = game ? 'Назначить тренировку' : 'Новое задание или план';
-  if (game) field(form, 'title').value = `${game.params.direction} · ${game.params.car_model}`;
-  if (training && review) {
+  $('task-dialog-title').textContent = game ? 'Назначить тренировку' : suggestPlan ? 'План тренировок' : 'Новое задание или план';
+  $('plan-basis').hidden = !suggestPlan;
+  if (game) {
+    field(form, 'title').value = `${training ? 'Повтор · ' : ''}${game.params.direction} · ${game.params.car_model}`;
+    if (training && review) field(form, 'description').value = review.recommendations ?? '';
+  }
+  if (!game && training && review) {
     field(form, 'title').value = `${kind === 'plan' ? 'План' : 'Задание'} · ${training.direction}`;
     field(form, 'description').value = review.recommendations ?? '';
     if (kind === 'plan') {
@@ -887,8 +955,26 @@ function openTask({ game, training, review, kind = 'task' } = {}) {
       }
     }
   }
+  if (suggestPlan) {
+    type.disabled = true;
+    applyPlanDraft();
+  }
   notice('', 'ok', $('task-error'));
   $('task-dialog').showModal();
+}
+
+function applyPlanDraft() {
+  const owner = $('task-owner').value;
+  const form = $('task-form');
+  const reviews = state.trainings.filter(training => training.seller_id === owner)
+    .map(evaluationForStats).filter(Boolean);
+  const plan = planDraft(reviews, state.rubricVersions);
+  field(form, 'title').value = plan?.title ?? 'Стартовая диагностика';
+  field(form, 'description').value = plan?.description ?? 'Провести одну игру полного цикла и выбрать приоритет после разбора.';
+  field(form, 'success_criteria').value = plan?.success ?? 'Отправить полный диалог и разбор в Академию.';
+  $('plan-basis').textContent = plan ? 'Черновик построен по оценённым этапам и повторяющимся ошибкам.'
+    : reviews.length ? 'В сохранённых оценках нет устойчивой слабой зоны. Проверьте навыки в новой игре.'
+    : 'Оценок пока нет. План начинается со стартовой диагностики.';
 }
 
 async function saveTask() {
@@ -903,7 +989,7 @@ async function saveTask() {
   draft.requestId ??= crypto.randomUUID();
   const response = await db.from('academy_tasks').insert({
     id: draft.requestId,
-    kind: draft.game ? 'training' : fields.kind,
+    kind: draft.game ? 'training' : draft.suggestPlan ? 'plan' : fields.kind,
     seller_id: draft.game?.sellerId ?? draft.training?.seller_id ?? $('task-owner').value,
     title,
     description: fields.description.trim(),
@@ -936,6 +1022,23 @@ $('nav').addEventListener('click', event => {
   const view = event.target.closest('button[data-view]')?.dataset.view;
   if (view) show(view);
 });
+$('quick-game').addEventListener('click', event => run(event, () => {
+  show('game');
+  generateGame();
+}, $('quick-game')));
+$('quick-result').addEventListener('click', () => {
+  if (admin()) {
+    $('history-status').value = 'reviewed';
+    renderHistory();
+    show('history');
+  } else {
+    show('game', false);
+    $('submit-title').focus();
+  }
+});
+$('quick-plan').addEventListener('click', event => run(event, () => openTask({ kind: 'plan', suggestPlan: true }), $('quick-plan')));
+$('task-owner').addEventListener('change', () => { if (state.taskDraft?.suggestPlan) applyPlanDraft(); });
+$('export-history').addEventListener('click', event => run(event, exportHistory, $('export-history')));
 for (const id of ['history-seller','history-status']) $(id).addEventListener('change', renderHistory);
 for (const id of ['task-seller','task-status']) $(id).addEventListener('change', renderTasks);
 document.querySelectorAll('.close-dialog').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
