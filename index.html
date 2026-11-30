@@ -7,9 +7,9 @@
   <meta name="robots" content="noindex, nofollow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://ywyiemypzojrfsizxyuh.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Академия продаж · Автокласс РДС LADA</title>
-  <link rel="stylesheet" href="assets/academy.css?v=training-plan">
+  <link rel="stylesheet" href="assets/academy.css?v=excel-results">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=final-report"></script>
+  <script type="module" src="assets/academy.mjs?v=excel-results"></script>
 </head>
 <body>
   <header class="masthead">
@@ -83,19 +83,28 @@
           <div id="prompt-tools" class="stack" hidden>
             <label>Промт для ChatGPT<textarea id="prompt" readonly rows="8"></textarea></label>
             <div class="actions"><button id="copy" type="button">Скопировать промт</button><a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a></div>
-            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. В финале ChatGPT сам выдаст разбор.</p>
+            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. После игры скачайте из чата диалог и оценку.</p>
           </div>
         </section>
         <section class="panel stack">
           <h2 id="submit-title" tabindex="-1">Результат игры продавца</h2>
-          <p class="muted">После игры перенесите сюда полный диалог и готовый разбор. Используйте вымышленные данные покупателей.</p>
-          <form id="result" class="stack">
-            <label>Полный диалог<textarea name="dialogue" minlength="12" maxlength="250000" rows="9" required placeholder="Покупатель: …&#10;Продавец: …"></textarea></label>
-            <label>Итог игры<textarea name="outcome" rows="2" maxlength="2000" placeholder="Например, договорились о тест-драйве"></textarea></label>
-            <label>Разбор ChatGPT<textarea name="academy_report" rows="5" maxlength="25000" placeholder="Вставьте финальный ответ ChatGPT или итоговый блок отчёта" required></textarea></label>
-            <label>Ссылка на учебный чат<input name="academy_shared_url" type="url" maxlength="170" placeholder="https://chatgpt.com/share/…"><small>Необязательно. По опубликованной ссылке диалог доступен любому, у кого она есть.</small></label>
-            <button type="submit" id="submit-result">Отправить результат</button>
+          <p class="muted">Выберите два Excel-файла из одной тренировки. Результат появится в истории.</p>
+          <form id="excel-result" class="stack">
+            <label>Диалог<input type="file" name="dialogue_file" accept=".xlsx" required></label>
+            <label>Оценка<input type="file" name="review_file" accept=".xlsx" required></label>
+            <button type="submit">Загрузить результат</button>
           </form>
+          <details>
+            <summary>Отправить текстом</summary>
+            <form id="result" class="stack">
+              <p class="muted">Если в чате не получилось создать Excel, вставьте диалог и текстовый отчёт.</p>
+              <label>Полный диалог<textarea name="dialogue" minlength="12" maxlength="250000" rows="9" required placeholder="Покупатель: …&#10;Продавец: …"></textarea></label>
+              <label>Итог игры<textarea name="outcome" rows="2" maxlength="2000" placeholder="Например, договорились о тест-драйве"></textarea></label>
+              <label>Разбор ChatGPT<textarea name="academy_report" rows="5" maxlength="25000" placeholder="Вставьте финальный ответ ChatGPT или итоговый блок отчёта" required></textarea></label>
+              <label>Ссылка на учебный чат<input name="academy_shared_url" type="url" maxlength="170" placeholder="https://chatgpt.com/share/…"><small>Необязательно. По опубликованной ссылке диалог доступен любому, у кого она есть.</small></label>
+              <button type="submit" id="submit-result">Отправить результат</button>
+            </form>
+          </details>
         </section>
       </section>
       <section id="history" class="view stack" aria-label="История" hidden>

@@ -1,10 +1,11 @@
 import {
   options, defaults, directions, buildPrompt, prepareReviewReport,
   sharedChatUrl, scoringCriteria, scoringPenalties, reportDetails
-} from './training.mjs?v=final-report';
+} from './training.mjs?v=excel-results';
 import {
   stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
 } from './progress.mjs?v=training-plan';
+import { readResultWorkbooks } from './excel.mjs?v=excel-results';
 
 const $ = id => document.getElementById(id);
 const db = globalThis.supabase?.createClient(
@@ -29,7 +30,6 @@ const state = {
   refreshVersion: 0,
   task: null,
   generated: null,
-  resultRequest: null,
   review: null,
   taskDraft: null,
   rubricVersions: new Map()
@@ -225,13 +225,13 @@ function clearSession() {
     profile: null, people: [], trainings: [], tasks: [], legacyTasks: [], rubric: null,
     evaluations: new Map(), legacyReviews: new Map(), chatgptEvaluations: new Map(), reportIds: new Set(),
     task: null, generated: null,
-    resultRequest: null, review: null, taskDraft: null, rubricVersions: new Map()
+    review: null, taskDraft: null, rubricVersions: new Map()
   });
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   for (const id of ['who','metrics','overview-work','overview-history','history-list','task-list',
     'team-stats','matrix','detail-content','review-context','review-scoring','task-parameters']) $(id).replaceChildren();
   for (const id of ['game-seller','task-owner','history-seller','task-seller']) $(id).replaceChildren();
-  for (const id of ['auth','result','review-form','task-form']) $(id).reset();
+  for (const id of ['auth','result','excel-result','review-form','task-form']) $(id).reset();
   $('history-status').value = '';
   $('task-status').value = '';
   $('account').hidden = true;
@@ -463,7 +463,6 @@ function getGame() {
 function resetGame() {
   state.task = null;
   state.generated = null;
-  state.resultRequest = null;
   $('selected-task').hidden = true;
   $('clear-task').hidden = true;
   $('selected-task').textContent = '';
@@ -481,7 +480,6 @@ function resetGame() {
 function loadAssignment(item) {
   state.task = item;
   state.generated = null;
-  state.resultRequest = null;
   $('prompt-tools').hidden = true;
   $('selected-task').hidden = false;
   $('selected-task').textContent = `Назначено РОПом — ${item.title}`;
@@ -503,15 +501,16 @@ function generateGame() {
   if (directions[game.params.direction] && !scoringCriteria(state.rubric, game.params.direction).length) {
     throw new Error('Не удалось загрузить конкурсный лист. Обновите данные и сформируйте промт ещё раз.');
   }
-  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric);
-  state.generated = { ...game, prompt };
+  const id = crypto.randomUUID();
+  const rubricId = state.rubric?.id ?? null;
+  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric, { id, ...game, rubricId });
+  state.generated = { ...game, id, rubricId, prompt };
   $('prompt').value = state.generated.prompt;
   $('prompt-tools').hidden = false;
 }
 
 function invalidateGame() {
   state.generated = null;
-  state.resultRequest = null;
   $('prompt-tools').hidden = true;
   $('prompt').value = '';
 }
@@ -529,31 +528,52 @@ async function submitResult() {
   if (fields.academy_shared_url.trim() && !url) throw new Error('Вставьте ссылку «Поделиться» на диалог ChatGPT или оставьте поле пустым.');
   const report = prepareReviewReport(fields.academy_report);
   if (!report.text) throw new Error('Вставьте разбор ChatGPT целиком.');
-  const submission = {
-    ...current.params, seller_id: current.sellerId, prompt: generated.prompt, dialogue,
-    outcome: fields.outcome.trim() || report.outcome || null, academy_report: report.text,
-    academy_shared_url: url, academy_task_id: current.taskId
-  };
-  if (!state.resultRequest) state.resultRequest = crypto.randomUUID();
-  const requestId = state.resultRequest;
-  const response = await db.from('trainings').insert({ ...submission, academy_request_id: requestId });
+  await saveResult(generated, dialogue, report, fields.outcome.trim(), url);
+}
+
+async function submitExcelResult() {
+  const sessionVersion = state.sessionVersion;
+  const fields = values($('excel-result'));
+  const { id, settings, dialogue, report } = await readResultWorkbooks(fields.dialogue_file, fields.review_file);
+  if (state.sessionVersion !== sessionVersion) return;
+  const { sellerId, taskId, params, rubricId } = settings;
+  if (admin() ? !sellers().some(seller => seller.id === sellerId) : state.profile?.id !== sellerId) {
+    throw new Error('В файлах указан другой продавец. Войдите под его учётной записью или выберите его файлы.');
+  }
+  const rubric = state.rubricVersions.get(rubricId);
+  const generated = state.generated?.id === id ? state.generated : null;
+  if (generated && (generated.sellerId !== sellerId || generated.taskId !== taskId
+    || generated.rubricId !== rubricId || JSON.stringify(generated.params) !== JSON.stringify(params))) {
+    throw new Error('Параметры в файлах отличаются от параметров упражнения. Попросите ChatGPT повторить экспорт Excel.');
+  }
+  const prompt = generated?.prompt ?? buildPrompt({ ...params, seller_name: sellerName(sellerId) }, rubric, { id, ...settings });
+  await saveResult({ id, sellerId, taskId, params, prompt }, dialogue, report);
+}
+
+async function saveResult(game, dialogue, report, outcome = '', url = null) {
+  const response = await db.from('trainings').insert({
+    ...game.params, seller_id: game.sellerId, prompt: game.prompt, dialogue,
+    outcome: outcome || report.outcome || null, academy_report: report.text,
+    academy_shared_url: url, academy_task_id: game.taskId, academy_request_id: game.id
+  });
+  let alreadySaved = false;
   if (response.error?.code === '23505') {
-    let query = db.from('trainings').select('id').eq('seller_id', current.sellerId);
-    query = query.eq('academy_request_id', requestId);
-    const saved = read(await query.maybeSingle());
-    if (!saved) throw new Error(current.taskId
+    alreadySaved = Boolean(read(await db.from('trainings').select('id')
+      .eq('seller_id', game.sellerId).eq('academy_request_id', game.id).maybeSingle()));
+    if (!alreadySaved) throw new Error(game.taskId
       ? 'По этой тренировке уже отправлен результат. Откройте историю.'
       : 'Не удалось подтвердить сохранение. Проверьте историю тренировок.');
   } else {
     read(response);
   }
-  state.resultRequest = null;
   $('result').reset();
+  $('excel-result').reset();
   resetGame();
   show('history');
   try {
     await refresh();
-    notice(report.structured
+    notice(alreadySaved ? 'Эта тренировка уже есть в истории.'
+      : report.structured
       ? 'Диалог и разбор сохранены. Результат доступен РОПу.'
       : 'Диалог и текстовый разбор сохранены. Для подсчёта баллов нужен итоговый блок отчёта из ChatGPT.');
   } catch {
@@ -561,10 +581,33 @@ async function submitResult() {
   }
 }
 
-function labeledText(parent, label, content) {
+function addTurnLinks(parent, content) {
+  for (const part of content.split(/(\[#\d+\])/g)) {
+    const match = /^\[#(\d+)\]$/.exec(part);
+    if (!match) {
+      parent.append(part);
+      continue;
+    }
+    const button = element('button', `Реплика №${match[1]}`, 'turn-link');
+    button.type = 'button';
+    button.addEventListener('click', () => {
+      const turn = button.closest('dialog')?.querySelector(`[data-turn="${match[1]}"]`);
+      if (!turn) return;
+      turn.closest('details').open = true;
+      turn.focus();
+      turn.scrollIntoView({ block: 'center' });
+    });
+    parent.append(button);
+  }
+}
+
+function labeledText(parent, label, content, linkTurns = false) {
   if (!content) return;
   const section = element('section', undefined, 'stack');
-  section.append(element('h3', label), element('p', content, 'preserve'));
+  const text = element('p', undefined, 'preserve');
+  if (linkTurns) addTurnLinks(text, content);
+  else text.textContent = content;
+  section.append(element('h3', label), text);
   parent.append(section);
 }
 
@@ -593,10 +636,24 @@ async function trainingResult(id) {
 
 function addSource(parent, training, expand = false, includeReport = true) {
   const meta = `${sellerName(training.seller_id)} · ${summarize(training)}`;
+  const { turn_offsets: offsets } = reportDetails(training.academy_report);
   parent.append(element('p', meta, 'muted'));
-  labeledText(parent, 'Итог игры', training.outcome);
+  labeledText(parent, 'Итог игры', training.outcome, Boolean(offsets));
   const dialogue = disclosure(parent, 'Полный диалог', training.dialogue);
-  if (dialogue) dialogue.open = expand;
+  if (dialogue) {
+    dialogue.open = expand;
+    if (offsets) {
+      const list = element('div', undefined, 'stack');
+      offsets.forEach((start, index) => {
+        const end = index === offsets.length - 1 ? training.dialogue.length : offsets[index + 1] - 2;
+        const turn = element('p', training.dialogue.slice(start, end).replace(/^\[#(\d+)\]/, '№$1'), 'preserve turn');
+        turn.dataset.turn = index + 1;
+        turn.tabIndex = -1;
+        list.append(turn);
+      });
+      dialogue.lastChild.replaceWith(list);
+    }
+  }
   else parent.append(element('p', 'Диалог к этой записи не приложен.', 'empty'));
   if (includeReport) disclosure(parent, 'Разбор ChatGPT', training.academy_report);
   if (!expand) disclosure(parent, 'Промт тренировки', training.prompt);
@@ -612,6 +669,8 @@ function contestStatus(value) {
 
 function renderReview(parent, review, legacy, training, imported = false) {
   const section = element('section', undefined, 'stack');
+  const report = imported ? reportDetails(training.academy_report) : {};
+  const linkTurns = Boolean(report.turn_offsets);
   section.append(element('h3', imported ? 'Разбор ChatGPT' : legacy ? 'Ранее сохранённая оценка' : 'Разбор РОПа'));
   if (imported) section.append(element('p', 'Отчёт загружен после тренировки.', 'muted'));
   const score = review.score != null && review.max_score != null;
@@ -637,19 +696,24 @@ function renderReview(parent, review, legacy, training, imported = false) {
       const penalties = scoringPenalties(rubric, training.direction)
         .filter(penalty => review.penalty_marks?.[penalty.id])
         .map(penalty => `${penalty.points} · ${penalty.title}\n${review.penalty_marks[penalty.id]}`);
-      disclosure(section, 'Критерии и факты', facts.join('\n\n'));
-      disclosure(section, 'Применённые штрафы', penalties.join('\n\n'));
+      for (const [label, rows] of [['Критерии и факты', facts], ['Применённые штрафы', penalties]]) {
+        const content = rows.join('\n\n');
+        const details = disclosure(section, label, content);
+        if (linkTurns && details) {
+          details.lastChild.textContent = '';
+          addTurnLinks(details.lastChild, content);
+        }
+      }
     }
   }
-  labeledText(section, 'Что получилось', review.strengths);
-  labeledText(section, 'Ошибки и упущенные возможности', review.mistakes);
+  labeledText(section, 'Что получилось', review.strengths, linkTurns);
+  labeledText(section, 'Ошибки и упущенные возможности', review.mistakes, linkTurns);
   if (imported) {
-    const report = reportDetails(training.academy_report);
-    labeledText(section, 'Как можно было ответить', report.better_phrases);
-    labeledText(section, 'Тема следующей тренировки', report.next_training);
+    labeledText(section, 'Как можно было ответить', report.better_phrases, linkTurns);
+    labeledText(section, 'Тема следующей тренировки', report.next_training, linkTurns);
   }
-  labeledText(section, 'Действия продавца', review.recommendations);
-  labeledText(section, imported ? 'Что может проверить РОП' : 'Действия РОПа', review.manager_actions);
+  labeledText(section, 'Действия продавца', review.recommendations, linkTurns);
+  labeledText(section, imported ? 'Что может проверить РОП' : 'Действия РОПа', review.manager_actions, linkTurns);
   parent.append(section);
 }
 
@@ -1051,7 +1115,7 @@ $('copy').addEventListener('click', event => run(event, async () => {
   }
 }, $('copy')));
 $('result').addEventListener('submit', event => run(event, submitResult));
-$('result').addEventListener('input', () => { state.resultRequest = null; });
+$('excel-result').addEventListener('submit', event => run(event, submitExcelResult));
 $('review-form').addEventListener('submit', event => run(event, saveReview, event.submitter, $('review-error')));
 $('task-form').addEventListener('input', () => { if (state.taskDraft) state.taskDraft.requestId = null; });
 $('task-form').addEventListener('submit', event => run(event, saveTask, event.submitter, $('task-error')));

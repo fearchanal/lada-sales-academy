@@ -72,6 +72,17 @@ small, .muted, .empty { color: var(--muted); font-weight: 400; font-size: .91rem
 .status { color: var(--accent-hover); font-size: .83rem; font-weight: 650; }
 .status.done { color: var(--good); }
 pre, .preserve { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; }
+.turn { padding: .4rem .55rem; border-inline-start: 2px solid var(--line); }
+.turn:focus { outline: 2px solid var(--accent); background: var(--elevated); }
+button.turn-link, button.turn-link:hover:not(:disabled) {
+  display: inline;
+  min-height: 0;
+  padding: 0 .1em;
+  color: var(--accent-hover);
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+}
 details { border: 1px solid var(--line); border-radius: .5rem; padding: .65rem .8rem; }
 details summary { cursor: pointer; font-weight: 700; }
 details[open] > summary { margin-bottom: .65rem; }
