@@ -145,7 +145,7 @@ export function records(rows, first) {
 }
 
 
-export function fields(rows, keys, sheet) {
+export function fields(rows, keys, sheet, optional = []) {
   const values = Object.create(null);
   for (const [label, raw] of records(rows, 2)) {
     const key = label.trim();
@@ -154,7 +154,7 @@ export function fields(rows, keys, sheet) {
     }
     values[key] = raw.trim();
   }
-  if (keys.some(key => !Object.hasOwn(values, key))) throw new Error(`На листе «${sheet}» пропущены обязательные ключи.`);
+  if (keys.some(key => !optional.includes(key) && !Object.hasOwn(values, key))) throw new Error(`На листе «${sheet}» пропущены обязательные ключи.`);
   return values;
 }
 

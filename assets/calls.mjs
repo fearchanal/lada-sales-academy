@@ -1,6 +1,6 @@
-import { readCallAnalysis } from './call-import.mjs?v=call-control';
-import { actionLabels, buildCallPrompt, redactContact, warmth } from './call-protocol.mjs?v=call-control';
-import { actionStatus, callStatistics, errorMatrix } from './call-metrics.mjs?v=call-control';
+import { readCallAnalysis } from './call-import.mjs?v=call-phone';
+import { actionLabels, buildCallPrompt, normalizePhone, redactContact, warmth } from './call-protocol.mjs?v=call-phone';
+import { actionStatus, callStatistics, errorMatrix } from './call-metrics.mjs?v=call-phone';
 
 const $ = id=>document.getElementById(id);
 const formValues = form=>Object.fromEntries(new FormData(form));
@@ -11,9 +11,12 @@ const plain = value=>String(value??'').trim();
 const rubricStates={draft:'Черновик',active:'Утверждён',archived:'Архив'};
 const kindTitle={client:'По клиенту',coaching:'По обучению',manager:'Задание РОПу'};
 const models = key => ['Granta','Vesta','Iskra','Largus','Niva Legend','Niva Travel','Aura'].find(m=>key.toLowerCase()===m.toLowerCase()) ?? 'Случайная';
+const calendarDate=new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeZone:'UTC'});
+const dayLabel=day=>day ? calendarDate.format(new Date(day)) : 'Неизвестна';
+const customerKey=row=>row.customer_phone || (row.customer_id ? 'crm:'+row.customer_id : null);
 
 const callFields = [
-  'id','seller_id','customer_id','call_at','call_day','call_type','car_model','status','score','max_score','checklist_id',
+  'id','seller_id','customer_id','customer_phone','call_at','call_day','created_at','call_type','car_model','status','score','max_score','checklist_id',
   'checklist_version','actual_visit','actual_sale','outcome_source','outcome_evidence','confirmed_at',
   'overall:payload->overall','diagnostics:payload->diagnostics','errors:payload->errors','agreements:payload->agreements','visit:payload->visit'
 ].join(',');
@@ -81,12 +84,14 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   }
   const scoreText=row=>row.score==null?'Без баллов':`${numeric.format(row.score)} / ${numeric.format(row.max_score)}`;
   const formatDate=value=>value?dateTime.format(new Date(value)):'Нет данных';
+  const callDate=row=>row.call_at ? formatDate(row.call_at) : dayLabel(row.call_day);
+  const callDateLabel=row=>row.call_day ? callDate(row) : 'Дата звонка неизвестна';
   const dateLabel=value=>value?String(value).split('-').reverse().join('.'):'Срок не указан';
 
   async function load() {
     const version=++loadCounter;
     const [results,assigned,lists]=await Promise.all([
-      pageRows('academy_calls',callFields,['call_at','id']),
+      pageRows('academy_calls',callFields,['call_day','call_at','created_at','id']),
       pageRows('academy_call_actions','*',['updated_at','id']),
       admin() ? pageRows('academy_call_checklists','*',['created_at','checklist_id','version']) : []
     ]);
@@ -124,12 +129,17 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
 
   function filtered() {
     const search=formValues($('calls-filters'));
+    const phone=normalizePhone(search.phone)?.slice(1) ?? search.phone.replace(/\D/g,'');
     const rows=all().filter(row=>{
       const diag=row.payload.diagnostics;
       const agreement=row.payload.agreements.some(a=>a.status.toLocaleLowerCase('ru')==='согласовано');
       const action=actions.some(item=>item.call_id===row.id && actionStatus(item)===search.action_status);
-      return (!search.seller_id||row.seller_id===search.seller_id) && (!search.from||row.call_day>=search.from)
-        && (!search.until||row.call_day<=search.until) && (!search.call_type||search.call_type===row.call_type)
+      return (!search.phone.trim()||(phone && row.customer_phone?.includes(phone)))
+        && (!search.seller_id||row.seller_id===search.seller_id)
+        && (!search.date_known || Boolean(row.call_day)===(search.date_known==='yes'))
+        && (!search.from||(row.call_day && row.call_day>=search.from))
+        && (!search.until||(row.call_day && row.call_day<=search.until))
+        && (!search.call_type||search.call_type===row.call_type)
         && (!search.car_model||search.car_model===row.car_model) && (!search.warmth||search.warmth===diag.customer_warmth_end)
         && (!search.score || (row.score!=null)===(search.score==='scored'))
         && (!search.min || (row.score!=null && Number(row.score)>=Number(search.min)))
@@ -155,6 +165,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     target.replaceChildren();
     const selected=filtered();
     if(tab==='list') renderList(target,selected.rows);
+    else if(tab==='customers') renderCustomers(target,selected.rows);
     else if(tab==='actions') renderActions(target,selected.actions.filter(row=>row.status!=='proposed'));
     else if(tab==='attention') renderAttention(target,selected.actions);
     else if(tab==='matrix') renderMatrix(target,selected.rows);
@@ -175,13 +186,44 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   function renderList(target, rows) {
     target.append(element('h2','Все звонки'));
     if(!rows.length) target.append(element('p','Звонков по выбранным фильтрам нет.','empty'));
-    for (const row of rows) {
-      const card=element('article',undefined,'item');
-      const title=[sellerName(row.seller_id),row.car_model,row.call_type].filter(Boolean).join(' · ');
-      card.append(element('h3',title),element('p',`${formatDate(row.call_at)} · ${row.status==='draft'?'Черновик':scoreText(row)} · ${bare(row.payload.diagnostics.customer_warmth_end)}`,'muted'));
-      if(row.payload.overall.summary) card.append(element('p',row.payload.overall.summary,'preserve'));
-      card.append(action(row.status==='draft'?'Открыть черновик':'Открыть звонок',()=>openCall(row.id)));
-      target.append(card);
+    rows.forEach(row=>target.append(callCard(row)));
+  }
+
+  function callCard(row, showPhone=true, currentId=null) {
+    const card=element('article',undefined,'item');
+    const title=[sellerName(row.seller_id),row.car_model,row.call_type].filter(Boolean).join(' · ');
+    const meta=[callDateLabel(row),row.status==='draft'?'Черновик':scoreText(row),
+      row.payload.diagnostics.customer_warmth_end,showPhone?row.customer_phone:null].filter(Boolean);
+    card.append(element('h3',title),element('p',meta.join(' · '),'muted'));
+    if(!row.call_day) card.append(brief('Анализ загружен',formatDate(row.created_at)));
+    if(row.payload.overall.summary) card.append(element('p',row.payload.overall.summary,'preserve'));
+    if(row.id===currentId) card.append(element('p','Текущий звонок','muted'));
+    else card.append(action(row.status==='draft'?'Открыть черновик':'Открыть звонок',()=>openCall(row.id)));
+    return card;
+  }
+
+  function clientHistory(rows,currentId=null) {
+    const list=element('div',undefined,'stack');
+    for(const [withDate,heading] of [[true,'Звонки с известной датой'],[false,'Звонки без даты']]) {
+      const entries=rows.filter(row=>Boolean(row.call_day)===withDate);
+      if(entries.length) list.append(element('h3',heading),...entries.map(row=>callCard(row,false,currentId)));
+    }
+    return list;
+  }
+
+  function renderCustomers(target,rows) {
+    target.append(element('h2','История клиентов'));
+    const clients=new Map();
+    for(const row of rows) {
+      const key=customerKey(row);
+      if(!key) continue;
+      if(!clients.has(key)) clients.set(key,[]);
+      clients.get(key).push(row);
+    }
+    if(!clients.size) target.append(element('p','По выбранным фильтрам нет звонков с телефоном или CRM ID.','empty'));
+    for(const entries of clients.values()) {
+      const first=entries[0];
+      group(target,`${first.customer_phone??first.customer_id} · звонков: ${entries.length}`,clientHistory(entries),clients.size===1);
     }
   }
 
@@ -198,6 +240,8 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     const panel=element('div',undefined,'stack');
     panel.append(grid({
       'Проверено звонков':totalsFor.count,
+      'Клиентов с телефоном':totalsFor.customers,
+      'Звонков без даты':totalsFor.undated,
       'Теплота в начале':countDistribution(totalsFor.warmthStart),
       'Теплота в конце':countDistribution(totalsFor.warmthEnd),
       'Изменение теплоты':countDistribution(totalsFor.warmthChange),
@@ -214,8 +258,10 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     for(const [label,grouped] of totalsFor.ratings) {
       const points=grouped.observations;
       const card=element('article',undefined,'item');
-      card.append(element('h3',label),brief('Средний балл',`${numeric.format(grouped.sum/points.length)} · наблюдений ${points.length}`),
-        brief('Последние оценки',points.slice(-10).map(p=>`${formatDate(p.date)} — ${numeric.format(p.score)}`).join('\n')));
+      const count=points.length+grouped.undated;
+      card.append(element('h3',label),brief('Средний балл',`${numeric.format(grouped.sum/count)} · наблюдений ${count}`),
+        brief('Последние оценки по дате звонка',points.slice(-10).map(p=>`${callDate({call_at:p.time,call_day:p.date})} — ${numeric.format(p.score)}`).join('\n')));
+      if(grouped.undated) card.append(brief('Оценок без даты звонка',grouped.undated));
       periods.append(card);
     }
     group(panel,'Средняя оценка и динамика по версиям',periods,true);
@@ -257,21 +303,22 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     for(const row of rows.filter(item=>item.kind==='client'&&['proposed','assigned','working','overdue'].includes(actionStatus(item)))) {
       const call=callById(row.call_id);
       if(!call) continue;
-      const key=`${row.seller_id}/${call.customer_id || call.id}`;
+      const key=customerKey(call)??'call:'+call.id;
       const item=grouped.get(key)??{call,actions:[]};
       item.actions.push(row);
-      if(call.call_at>item.call.call_at) item.call=call;
+      if(calls.indexOf(call)<calls.indexOf(item.call)) item.call=call;
       grouped.set(key,item);
     }
     if(!grouped.size) target.append(element('p','Открытых действий по клиентам пока нет.','empty'));
     for(const {call,actions:items} of grouped.values()) {
       const card=element('div',undefined,'stack');
-      card.append(grid({'Продавец':sellerName(call.seller_id),'Клиент или CRM':call.customer_id,'Модель':call.car_model,
+      card.append(grid({'Продавцы':[...new Set(items.map(item=>sellerName(item.seller_id)))].join(', '),
+        'Телефон клиента':call.customer_phone,'Клиент или CRM':call.customer_id,'Модель':call.car_model,
         'Теплота':call.payload.diagnostics.customer_warmth_end,'Препятствие':call.payload.overall.barriers,
         'Последние договорённости':call.payload.agreements.filter(a=>a.status.toLowerCase()==='согласовано').map(a=>a.agreement).join('\n'),
         'Причина визита':call.payload.visit.map(row=>row.visit_reason).filter(Boolean).join('\n')}));
       items.forEach(item=>card.append(actionCard(item)));
-      group(target,call.customer_id?`Клиент ${call.customer_id}`:`Звонок ${call.id}`,card,true);
+      group(target,customerKey(call)?`Клиент ${call.customer_phone??call.customer_id}`:`Звонок ${call.id}`,card,true);
     }
   }
 
@@ -359,10 +406,16 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     const {parameters:p,overall:o,diagnostics:d}=payload;
     const view=element('div',undefined,'call-blocks');
     view.append(grid({'Продавец':record.seller_name??sellerName(record.seller_id??p.seller_id),
-      'Номер звонка':p.call_id,'Клиент или CRM':p.customer_id,'Дата':formatDate(record.call_at??p.call_date),
+      'Номер звонка':p.call_id,'Телефон клиента':record.customer_phone,'Клиент или CRM':p.customer_id,'Дата звонка':callDate(record),
+      'Анализ загружен':record.created_at ? formatDate(record.created_at) : 'Ожидает сохранения',
       'Направление':p.call_type,'Модель':p.car_model,'Оценка':scoreText(record),
       'Чек-лист':p.checklist_id?[p.checklist_id,p.checklist_version].join(' · '):'Качественный разбор'}));
     if(p.analysis_status==='requires_clarification') view.append(element('p','Для подтверждения нужно уточнить исходные данные.','info'));
+    const key=customerKey(record);
+    if(!isPreview&&key) {
+      const history=calls.filter(row=>customerKey(row)===key);
+      group(view,`История клиента · звонков: ${history.length}`,clientHistory(history,record.id));
+    }
     group(view,'Краткое резюме',element('p',bare(o.summary),'preserve'),true);
     const turns=element('div',undefined,'turn-list');
     for(const turn of payload.turns) {
@@ -443,7 +496,8 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     $('calls-detail-title').textContent=record.status==='draft'?'Черновик разбора звонка':'Разбор звонка';
     if(admin()&&record.status==='draft'&&record.payload.parameters.analysis_status==='ready') {
       target.append(localAction('Подтвердить анализ',async()=>{
-        await rpc('import',{p_document:record.payload,p_operation:'confirm'});
+        const parameters=record.customer_phone ? {...record.payload.parameters,customer_phone:record.customer_phone} : record.payload.parameters;
+        await rpc('import',{p_document:{...record.payload,parameters},p_operation:'confirm'});
         await load();
         await openCall(id);
       },'calls-detail-error',''));
@@ -508,6 +562,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     const saved=await rpc('import',{p_document:row.data,p_operation:operation});
     row.result=saved.status;
     await load();
+    row.checked.created_at=callById(saved.id)?.created_at;
     renderImport();
   }
 
@@ -537,7 +592,8 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   async function saveAction(submitter,cancel=false) {
     const {row,manual,operation,id}=selectedAction;
     const data=formValues($('calls-action-form'));
-    for(const key of ['action','reason','example_phrase','expected_result','result_comment']) if(data[key]) data[key]=redactContact(data[key]);
+    const phone=callById(row?.call_id??manual?.call_id)?.customer_phone;
+    for(const key of ['action','reason','example_phrase','expected_result','result_comment']) if(data[key]) data[key]=redactContact(data[key],phone);
     if(operation==='finish') await updateAction(row,'finish',{...data,updated_at:row.updated_at});
     else if(row) {
       const assigning=submitter?.value==='assign';
@@ -658,6 +714,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     render();
   });
   $('calls-filters').addEventListener('input',render);
+  $('calls-phone-search').addEventListener('input',render);
   $('calls-filters').addEventListener('reset',()=>setTimeout(render,0));
   $('calls-open-import').addEventListener('click',openImport);
   $('calls-open-prompt').addEventListener('click',openPrompt);

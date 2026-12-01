@@ -1,28 +1,35 @@
-import { sheetsFrom, fields, records, points, analysisCell } from './excel.mjs?v=call-control';
-import { callSchema, callKeys, diagnosticsValues, redactContact } from './call-protocol.mjs?v=call-control';
+import { sheetsFrom, fields, records, points, analysisCell } from './excel.mjs?v=call-phone';
+import { callSchema, callKeys, diagnosticsValues, normalizePhone, redactContact } from './call-protocol.mjs?v=call-phone';
 
 const invalid = message => { throw new Error(message); };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const iso = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/i;
+const iso = /^\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/i;
 
 function callDate(value) {
+  if (!value) return '';
   if (!iso.test(value)) invalid('Дата звонка должна быть указана в формате YYYY-MM-DD или ISO 8601.');
   const date = value.slice(0,10);
   if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date) invalid('Дата звонка недействительна.');
-  if (value.length === 10) return date + 'T00:00:00+03:00';
+  if (value.length === 10) return date;
   const dateTime = value.replace(' ','T');
-  return /(?:Z|[+-]\d{2}:\d{2})$/i.test(dateTime) ? dateTime : dateTime + '+03:00';
+  const withZone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(dateTime) ? dateTime : dateTime + '+03:00';
+  if (!Number.isFinite(Date.parse(withZone))) invalid('Время звонка недействительно.');
+  return withZone;
 }
 
 export async function readCallAnalysis(file) {
   const sheets = await sheetsFrom(file, callSchema, 3001);
+  const parameters = fields(sheets[0],callKeys.parameters,'Параметры',['call_date','customer_phone']);
+  const phone = normalizePhone(parameters.customer_phone);
+  if (!phone) invalid('В «Параметрах» укажите российский номер клиента в строке customer_phone.');
+  const redact = text => redactContact(text,phone);
   const output = {};
   for (const [index,[sheet,headers,key]] of callSchema.entries()) {
     if (callKeys[key]) {
-      const row = fields(sheets[index],callKeys[key],sheet);
+      const row = key==='parameters' ? parameters : fields(sheets[index],callKeys[key],sheet);
       output[key] = Object.fromEntries(Object.entries(row).map(([name,value]) => [
-        name, ['score','max_score'].includes(name) ? points(value) : name.endsWith('_id') || name === 'checklist_version'
-          ? value : redactContact(value)
+        name, ['score','max_score'].includes(name) ? points(value) : name==='customer_phone' ? phone :
+          (name.endsWith('_id') && name!=='customer_id') || name==='checklist_version' ? value : redact(value)
       ]));
     } else {
       const rows = records(sheets[index],2);
@@ -33,13 +40,14 @@ export async function readCallAnalysis(file) {
           return [field,rowIndex+1];
         }
         if (['score','max_score','turn_ids'].includes(field)) return [field,analysisCell(field,value)];
-        return [field,redactContact(field==='text' ? value : value.trim())];
+        return [field,redact(field==='text' ? value : value.trim())];
       })));
     }
   }
   const p = output.parameters;
-  if (p.schema_version!=='1.0' || !['ready','requires_clarification'].includes(p.analysis_status)) invalid('Проверьте версию формата и статус анализа.');
+  if (!['1.0','1.1'].includes(p.schema_version) || !['ready','requires_clarification'].includes(p.analysis_status)) invalid('Проверьте версию формата и статус анализа.');
   p.call_id ||= crypto.randomUUID();
+  if (redact(p.call_id)!==p.call_id) invalid('Укажите call_id без номера телефона или email.');
   if (!uuid.test(p.seller_id) || !p.seller_name) invalid('Сверьте продавца. Фамилия и seller_id должны быть указаны явно.');
   p.call_date = callDate(p.call_date);
   if (!p.call_type) invalid('На листе «Параметры» укажите направление звонка.');

@@ -1,4 +1,4 @@
-import { warmth } from './call-protocol.mjs?v=call-control';
+import { warmth } from './call-protocol.mjs?v=call-phone';
 
 const format = new Intl.DateTimeFormat('sv-SE', { timeZone:'Europe/Moscow' });
 export const moscowDay = (date = new Date()) => format.format(date);
@@ -34,12 +34,14 @@ export function callStatistics(calls, actions, today = moscowDay()) {
   for (const call of checked) {
     if (call.score==null || call.max_score==null) continue;
     const label = `${call.checklist_id} · ${call.checklist_version} · до ${call.max_score}`;
-    const group = ratings.get(label) ?? { observations:[], sum:0 };
-    group.observations.push({ date:call.call_at, score:Number(call.score) });
+    const group = ratings.get(label) ?? { observations:[], undated:0, sum:0 };
+    if (call.call_day) group.observations.push({ date:call.call_day, time:call.call_at, score:Number(call.score) });
+    else group.undated++;
     group.sum += Number(call.score);
     ratings.set(label,group);
   }
-  for(const value of ratings.values()) value.observations.sort((a,b)=>a.date.localeCompare(b.date));
+  for(const value of ratings.values()) value.observations.sort((a,b)=>a.date.localeCompare(b.date) ||
+    (a.time??'').localeCompare(b.time??''));
   const outcomes = checked.map(row=>{
     const a=knownWarmth(row,'customer_warmth_start'), b=knownWarmth(row,'customer_warmth_end');
     return a===null||b===null ? null : b>a?'Выше':b<a?'Ниже':'Без изменений';
@@ -51,6 +53,8 @@ export function callStatistics(calls, actions, today = moscowDay()) {
   const relevantActions=actions.filter(a=>a.assigned_at && a.status!=='cancelled' && a.status!=='proposed');
   return {
     count:checked.length, ratings,
+    undated:checked.filter(row=>!row.call_day).length,
+    customers:new Set(checked.map(row=>row.customer_phone).filter(Boolean)).size,
     warmthStart:distribution(checked.map(row=>dx(row,'customer_warmth_start'))),
     warmthEnd:distribution(checked.map(row=>dx(row,'customer_warmth_end'))),
     warmthChange:distribution(outcomes),

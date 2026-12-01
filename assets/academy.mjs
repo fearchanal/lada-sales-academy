@@ -7,7 +7,7 @@ import {
 } from './progress.mjs?v=training-plan';
 import { createReview, reviewStatus } from './review.mjs?v=central-review';
 import { createKnowledge, knowledgeText } from './knowledge.mjs?v=call-control';
-import { createCalls } from './calls.mjs?v=call-control';
+import { createCalls } from './calls.mjs?v=call-phone';
 
 const $ = id => document.getElementById(id);
 const db = globalThis.supabase?.createClient(

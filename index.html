@@ -9,7 +9,7 @@
   <title>Академия продаж · Автокласс РДС LADA</title>
   <link rel="stylesheet" href="assets/academy.css?v=call-control">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=call-control"></script>
+  <script type="module" src="assets/academy.mjs?v=call-phone"></script>
 </head>
 <body>
   <header class="masthead">
@@ -164,17 +164,20 @@
           </div></div>
           <div class="navigation call-tabs" aria-label="Разделы контроля звонков">
             <button type="button" data-call-tab="list" aria-pressed="true">Все звонки</button>
+            <button type="button" data-call-tab="customers">История клиентов</button>
             <button type="button" data-call-tab="department">Статистика отдела</button>
             <button type="button" data-call-tab="people">Статистика продавцов</button>
             <button type="button" data-call-tab="attention">Клиенты, требующие внимания</button>
             <button type="button" data-call-tab="actions">Назначенные действия</button>
             <button type="button" data-call-tab="matrix">Матрица ошибок</button>
           </div>
+          <label>Поиск по телефону клиента<input id="calls-phone-search" form="calls-filters" name="phone" type="tel" autocomplete="off" placeholder="+7 или часть номера"></label>
           <details id="calls-filter-panel">
             <summary>Фильтры</summary>
             <form id="calls-filters" class="call-filters">
               <label id="calls-filter-owner">Продавец<select name="seller_id"></select></label>
-              <label>С даты<input name="from" type="date"></label><label>По дату<input name="until" type="date"></label>
+              <label>Дата звонка с<input name="from" type="date"></label><label>Дата звонка по<input name="until" type="date"></label>
+              <label>Наличие даты звонка<select name="date_known"><option value="">Все</option><option value="yes">Дата известна</option><option value="no">Дата неизвестна</option></select></label>
               <label>Направление<select name="call_type"></select></label>
               <label>Модель<select name="car_model"></select></label>
               <label>Оценка<select name="score"><option value="">Все</option><option value="scored">С баллами</option><option value="qualitative">Без баллов</option></select></label>
@@ -206,7 +209,7 @@
       <div class="panel-head"><h2 id="calls-import-title">Импорт анализов звонков</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
       <form id="calls-import-form" class="stack">
         <label>Файлы анализа XLSX<input name="workbooks" type="file" accept=".xlsx" multiple required></label>
-        <p class="muted">Один файл на звонок. Используйте обезличенную расшифровку и идентификатор клиента из CRM.</p>
+        <p class="muted">Один файл на звонок. Укажите телефон клиента в строке customer_phone. Если дата разговора неизвестна, оставьте её пустой.</p>
         <button type="submit">Проверить файлы</button>
       </form>
       <p class="form-error" id="calls-import-error" hidden role="alert"></p>
