@@ -1,4 +1,4 @@
-import { options, workbookFields, workbookHeaders } from './training.mjs?v=excel-results';
+import { options, workbookFields, workbookHeaders } from './training.mjs?v=knowledge-base';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const maxArchive = 2 * 1024 * 1024;
@@ -151,6 +151,7 @@ function checkSettings(text) {
   }
   const parameters = settings?.params;
   if (!trainingNumber.test(settings?.sellerId) || settings.taskId !== null && !trainingNumber.test(settings.taskId)
+    || settings.knowledgeMaterialId != null && !trainingNumber.test(settings.knowledgeMaterialId)
     || settings.rubricId !== null && (typeof settings.rubricId !== 'string' || settings.rubricId.length > 100)
     || !parameters || !Object.keys(options).every(key => Object.hasOwn(parameters, key)
       && options[key].includes(String(parameters[key] ?? '')))) {
@@ -158,7 +159,10 @@ function checkSettings(text) {
   }
   const params = Object.fromEntries(Object.keys(options).map(key => [key, key === 'reply_limit'
     ? Number(parameters[key]) || null : parameters[key]]));
-  return { sellerId: settings.sellerId.toLowerCase(), taskId: settings.taskId?.toLowerCase() ?? null, rubricId: settings.rubricId, params };
+  return {
+    sellerId: settings.sellerId.toLowerCase(), taskId: settings.taskId?.toLowerCase() ?? null,
+    knowledgeMaterialId: settings.knowledgeMaterialId?.toLowerCase() ?? null, rubricId: settings.rubricId, params
+  };
 }
 
 function checkReferences(text, count) {

@@ -1,11 +1,12 @@
 import {
   options, defaults, directions, buildPrompt, prepareReviewReport,
   sharedChatUrl, scoringCriteria, scoringPenalties, reportDetails
-} from './training.mjs?v=excel-results';
+} from './training.mjs?v=knowledge-base';
 import {
   stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
 } from './progress.mjs?v=training-plan';
-import { readResultWorkbooks } from './excel.mjs?v=excel-results';
+import { readResultWorkbooks } from './excel.mjs?v=knowledge-base';
+import { createKnowledge, knowledgeText } from './knowledge.mjs?v=knowledge-base';
 
 const $ = id => document.getElementById(id);
 const db = globalThis.supabase?.createClient(
@@ -29,6 +30,7 @@ const state = {
   sessionVersion: 0,
   refreshVersion: 0,
   task: null,
+  knowledgeMaterialId: null,
   generated: null,
   review: null,
   taskDraft: null,
@@ -53,6 +55,7 @@ const viewNames = {
   game: 'Новая тренировка',
   history: 'История',
   tasks: 'Задания и планы',
+  knowledge: 'База знаний',
   analytics: 'Статистика'
 };
 
@@ -153,7 +156,7 @@ function updatePeople() {
   for (const id of ['game-seller-field', 'history-seller-field', 'task-seller-field', 'new-task', 'quick-plan', 'export-history']) {
     $(id).hidden = !admin();
   }
-  $('assign-game').hidden = !admin() || Boolean(state.task);
+  $('assign-game').hidden = !admin() || Boolean(state.task || state.knowledgeMaterialId);
 }
 
 async function pageRows(table, columns, order, modify = query => query) {
@@ -203,6 +206,7 @@ async function refresh() {
   renderHistory();
   renderTasks();
   renderAnalytics();
+  if (state.view === 'knowledge') await knowledge.load();
 }
 
 async function openSession(user) {
@@ -242,6 +246,7 @@ function clearSession() {
   $('account').hidden = true;
   $('app').hidden = true;
   $('login').hidden = false;
+  knowledge.reset();
   resetGame();
 }
 
@@ -288,7 +293,9 @@ function trainingCard(training) {
 }
 
 function taskCard(item) {
-  const kind = { training: 'Тренировка', task: 'Задание', plan: 'Индивидуальный план' }[item.kind];
+  const kind = item.knowledge_material_id
+    ? (item.kind === 'training' ? 'Практика по материалу' : 'Изучение материала')
+    : { training: 'Тренировка', task: 'Задание', plan: 'Индивидуальный план' }[item.kind];
   const overdue = item.due_date && item.due_date < new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Europe/Moscow'
   }).format(new Date());
@@ -301,6 +308,7 @@ function taskCard(item) {
     card.append(element('p', summarize(item.parameters), 'muted'));
   }
   const actions = element('div', undefined, 'actions');
+  if (item.knowledge_material_id) actions.append(action('Открыть материал', () => knowledge.readAssigned(item.knowledge_material_id)));
   if (item.source_training_id) {
     actions.append(action('Связанный результат', () => openDetail(item.source_training_id)));
   }
@@ -310,7 +318,7 @@ function taskCard(item) {
     if (item.kind === 'training') {
       actions.append(action('Открыть тренировку', () => loadAssignment(item)));
     } else {
-      actions.append(action('Отметить выполненным', async () => {
+      actions.append(action(item.knowledge_material_id ? 'Отметить изученным' : 'Отметить выполненным', async () => {
         const updated = read(await db.from('academy_tasks').update({ completed_at: new Date().toISOString() })
           .eq('id', item.id).select('id').maybeSingle());
         if (!updated) throw new Error('Задание уже изменилось. Обновите список.');
@@ -462,11 +470,12 @@ function getGame() {
   }
   const sellerId = admin() ? $('game-seller').value : state.profile.id;
   if (!sellerId) throw new Error('Выберите продавца.');
-  return { params, sellerId, taskId: state.task?.id ?? null };
+  return { params, sellerId, taskId: state.task?.id ?? null, knowledgeMaterialId: state.knowledgeMaterialId };
 }
 
 function resetGame() {
   state.task = null;
+  state.knowledgeMaterialId = null;
   state.generated = null;
   $('selected-task').hidden = true;
   $('clear-task').hidden = true;
@@ -483,6 +492,8 @@ function resetGame() {
 }
 
 function loadAssignment(item) {
+  if (item.knowledge_material_id) return startKnowledgePractice(item.knowledge_material_id, item);
+  state.knowledgeMaterialId = null;
   state.task = item;
   state.generated = null;
   $('prompt-tools').hidden = true;
@@ -498,17 +509,49 @@ function loadAssignment(item) {
     select.disabled = true;
   }
   show('game');
-  generateGame();
+  return generateGame();
 }
 
-function generateGame() {
+async function startKnowledgePractice(id, assignment = null) {
+  const sessionVersion = state.sessionVersion;
+  const material = await knowledge.getPublished(id);
+  if (state.sessionVersion !== sessionVersion) return;
+  resetGame();
+  state.task = assignment;
+  state.knowledgeMaterialId = id;
+  const direction = assignment?.parameters.direction ?? material.practice_direction;
+  const select = field($('parameters'), 'direction');
+  select.value = direction;
+  select.disabled = true;
+  if (assignment) {
+    $('game-seller').value = assignment.seller_id;
+    $('game-seller').disabled = true;
+  }
+  $('selected-task').hidden = false;
+  $('selected-task').textContent = `${assignment ? 'Назначено РОПом' : 'Материал из базы знаний'} · ${material.title}`;
+  $('clear-task').hidden = false;
+  $('assign-game').hidden = true;
+  show('game');
+}
+
+async function generateGame() {
   const game = getGame();
   if (directions[game.params.direction] && !scoringCriteria(state.rubric, game.params.direction).length) {
     throw new Error('Не удалось загрузить конкурсный лист. Обновите данные и сформируйте промт ещё раз.');
   }
   const id = crypto.randomUUID();
   const rubricId = state.rubric?.id ?? null;
-  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric, { id, ...game, rubricId });
+  let context;
+  if (game.knowledgeMaterialId) {
+    const sessionVersion = state.sessionVersion;
+    const material = await knowledge.getPublished(game.knowledgeMaterialId);
+    if (state.sessionVersion !== sessionVersion || JSON.stringify(getGame()) !== JSON.stringify(game)) return;
+    if (!game.taskId && material.practice_direction !== game.params.direction) {
+      throw new Error('Режим изменился. Откройте тренировку из карточки заново.');
+    }
+    context = { title: material.title, text: knowledgeText(material) };
+  }
+  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric, { id, ...game, rubricId }, context);
   state.generated = { ...game, id, rubricId, prompt };
   $('prompt').value = state.generated.prompt;
   $('prompt-tools').hidden = false;
@@ -524,7 +567,7 @@ async function submitResult() {
   const generated = state.generated;
   const current = getGame();
   if (!generated || JSON.stringify(current) !== JSON.stringify({
-    params: generated.params, sellerId: generated.sellerId, taskId: generated.taskId
+    params: generated.params, sellerId: generated.sellerId, taskId: generated.taskId, knowledgeMaterialId: generated.knowledgeMaterialId
   })) throw new Error('Сначала сформируйте промт для этой тренировки.');
   const fields = values($('result'));
   const dialogue = fields.dialogue.trim();
@@ -541,7 +584,7 @@ async function submitExcelResult() {
   const fields = values($('excel-result'));
   const { id, settings, dialogue, report } = await readResultWorkbooks(fields.dialogue_file, fields.review_file);
   if (state.sessionVersion !== sessionVersion) return;
-  const { sellerId, taskId, params, rubricId } = settings;
+  const { sellerId, taskId, params, rubricId, knowledgeMaterialId } = settings;
   if (id === sampleWorkbooks.id && sellerId === sampleWorkbooks.sellerId && taskId === null) {
     showSampleResult(params, dialogue, report);
     return;
@@ -552,11 +595,13 @@ async function submitExcelResult() {
   const rubric = state.rubricVersions.get(rubricId);
   const generated = state.generated?.id === id ? state.generated : null;
   if (generated && (generated.sellerId !== sellerId || generated.taskId !== taskId
-    || generated.rubricId !== rubricId || JSON.stringify(generated.params) !== JSON.stringify(params))) {
+    || generated.knowledgeMaterialId !== knowledgeMaterialId || generated.rubricId !== rubricId
+    || JSON.stringify(generated.params) !== JSON.stringify(params))) {
     throw new Error('Параметры в файлах отличаются от параметров упражнения. Попросите ChatGPT повторить экспорт Excel.');
   }
-  const prompt = generated?.prompt ?? buildPrompt({ ...params, seller_name: sellerName(sellerId) }, rubric, { id, ...settings });
-  await saveResult({ id, sellerId, taskId, params, prompt }, dialogue, report);
+  const prompt = generated?.prompt ?? (knowledgeMaterialId ? null
+    : buildPrompt({ ...params, seller_name: sellerName(sellerId) }, rubric, { id, ...settings }));
+  await saveResult({ id, sellerId, taskId, params, prompt, knowledgeMaterialId }, dialogue, report);
 }
 
 function showSampleResult(params, dialogue, report) {
@@ -575,7 +620,8 @@ async function saveResult(game, dialogue, report, outcome = '', url = null) {
   const response = await db.from('trainings').insert({
     ...game.params, seller_id: game.sellerId, prompt: game.prompt, dialogue,
     outcome: outcome || report.outcome || null, academy_report: report.text,
-    academy_shared_url: url, academy_task_id: game.taskId, academy_request_id: game.id
+    academy_shared_url: url, academy_task_id: game.taskId, academy_request_id: game.id,
+    ...(game.knowledgeMaterialId ? { knowledge_material_id: game.knowledgeMaterialId } : {})
   });
   let alreadySaved = false;
   if (response.error?.code === '23505') {
@@ -1081,13 +1127,19 @@ for (const [name, list] of Object.entries(options)) {
   const pairs = list.map(value => [value, value || 'До логического завершения']);
   replaceOptions(field($('parameters'), name), pairs, String(defaults[name] ?? ''));
 }
+replaceOptions(field($('kb-material-form'), 'practice_direction'), options.direction.map(direction => [direction, direction]));
+const knowledge = createKnowledge({
+  db, admin, sellers, defaults, read, pageRows, element, action, run, notice, show, refresh, practice: startKnowledgePractice
+});
 $('nav').addEventListener('click', event => {
-  const view = event.target.closest('button[data-view]')?.dataset.view;
+  const button = event.target.closest('button[data-view]');
+  const view = button?.dataset.view;
   if (view) show(view);
+  if (view === 'knowledge') run(event, knowledge.load, button);
 });
 $('quick-game').addEventListener('click', event => run(event, () => {
   show('game');
-  generateGame();
+  return generateGame();
 }, $('quick-game')));
 $('quick-result').addEventListener('click', () => {
   if (admin()) {
