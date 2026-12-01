@@ -161,3 +161,18 @@ td .muted { white-space: nowrap; }
 .review-rows { display:grid; gap:.6rem; }
 .review-rows > article { display:grid; gap:.25rem; }
 .review-actions { margin-top:.4rem; }
+
+.call-tabs { margin: 0; border: 0; padding: 0; }
+.call-tabs button[aria-pressed="true"] { color:var(--accent-hover); border-color:#ff95546b; background:#3a2a20; }
+.call-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:.75rem; align-items:end; }
+.call-filters > button { justify-self:start; }
+.call-blocks { display:grid; gap:.7rem; }
+.call-blocks .item + .item { margin-top:.5rem; }
+.call-blocks details > div { margin-top:.3rem; }
+.call-criterion, #calls-action-edit { margin:0; padding:.75rem; border:1px solid var(--line); border-radius:.5rem; min-width:0; }
+.call-count { display:inline-block; margin-inline-start:.35rem; }
+@media (max-width: 550px) {
+  .call-tabs { margin-inline:-.25rem; padding:.2rem .25rem .4rem; }
+  .call-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .call-filters select, .call-filters input { padding-inline:.45rem; }
+}

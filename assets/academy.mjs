@@ -6,7 +6,8 @@ import {
   stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
 } from './progress.mjs?v=training-plan';
 import { createReview, reviewStatus } from './review.mjs?v=central-review';
-import { createKnowledge, knowledgeText } from './knowledge.mjs?v=knowledge-base';
+import { createKnowledge, knowledgeText } from './knowledge.mjs?v=call-control';
+import { createCalls } from './calls.mjs?v=call-control';
 
 const $ = id => document.getElementById(id);
 const db = globalThis.supabase?.createClient(
@@ -48,6 +49,7 @@ const viewNames = {
   'review-queue': 'Тренировки на проверку',
   tasks: 'Задания и планы',
   knowledge: 'База знаний',
+  calls: 'Контроль звонков',
   analytics: 'Статистика'
 };
 
@@ -198,6 +200,7 @@ async function refresh() {
   renderAnalytics();
   reviewFlow.renderQueue(state.trainings, state.attempts);
   if (state.view === 'knowledge') await knowledge.load();
+  if (state.view === 'calls') await callFlow.load();
 }
 
 async function openSession(user) {
@@ -238,6 +241,7 @@ function clearSession() {
   $('app').hidden = true;
   $('login').hidden = false;
   knowledge.reset();
+  callFlow.reset();
   reviewFlow.reset();
   resetGame();
 }
@@ -609,7 +613,8 @@ function addTurnLinks(parent, content) {
     const button = element('button', `Реплика №${match[1]}`, 'turn-link');
     button.type = 'button';
     button.addEventListener('click', () => {
-      const turn = button.closest('dialog')?.querySelector(`[data-turn="${match[1]}"]`);
+      const container = button.closest('.call-blocks') ?? button.closest('dialog');
+      const turn = container?.querySelector(`[data-turn="${match[1]}"]`);
       if (!turn) return;
       turn.closest('details').open = true;
       turn.focus();
@@ -814,7 +819,7 @@ async function renderArchive(content, training, sessionVersion) {
   if (legacy) renderReview(content, legacy, true, training);
 }
 
-function openTask({ game, training, review, suggestion, kind = 'task', suggestPlan = false } = {}) {
+function openTask({ game, training, review, suggestion, sellerId, kind = 'task', suggestPlan = false } = {}) {
   if (!admin()) return;
   if (!sellers().length) throw new Error('Нет доступных продавцов.');
   const form = $('task-form');
@@ -825,7 +830,7 @@ function openTask({ game, training, review, suggestion, kind = 'task', suggestPl
   type.options[2].hidden = !game;
   type.disabled = Boolean(game);
   const owner = $('task-owner');
-  owner.value = game?.sellerId ?? training?.seller_id ?? $('game-seller').value ?? owner.value;
+  owner.value = game?.sellerId ?? training?.seller_id ?? sellerId ?? $('game-seller').value ?? owner.value;
   owner.disabled = Boolean(game || training);
   $('task-parameters').hidden = !game;
   $('task-parameters').textContent = game ? summarize(game.params) : '';
@@ -933,6 +938,11 @@ const reviewFlow = createReview({
     openTask({ training, suggestion });
   }
 });
+const callFlow = createCalls({
+  db, admin, sellers, sellerName, pageRows, element, action, run, read, notice,
+  addTurnLinks, dateTime, numeric, replaceOptions, show, openTask,
+  openKnowledge: title => knowledge.openCategoryByTitle(title)
+});
 for (const name of ['seller','direction','from','to','status']) {
   $('queue-' + name).addEventListener('change', () => reviewFlow.renderQueue(state.trainings, state.attempts));
 }
@@ -941,6 +951,7 @@ $('nav').addEventListener('click', event => {
   const view = button?.dataset.view;
   if (view) show(view);
   if (view === 'knowledge') run(event, knowledge.load, button);
+  if (view === 'calls') run(event, callFlow.load, button);
 });
 $('quick-game').addEventListener('click', event => run(event, () => {
   show('game');

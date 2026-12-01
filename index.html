@@ -7,9 +7,9 @@
   <meta name="robots" content="noindex, nofollow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://ywyiemypzojrfsizxyuh.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Академия продаж · Автокласс РДС LADA</title>
-  <link rel="stylesheet" href="assets/academy.css?v=central-review">
+  <link rel="stylesheet" href="assets/academy.css?v=call-control">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=central-review"></script>
+  <script type="module" src="assets/academy.mjs?v=call-control"></script>
 </head>
 <body>
   <header class="masthead">
@@ -48,6 +48,7 @@
         <button type="button" data-view="review-queue" hidden>Тренировки на проверку <span id="review-count"></span></button>
         <button type="button" data-view="tasks">Задания и планы</button>
         <button type="button" data-view="knowledge">База знаний</button>
+        <button type="button" data-view="calls">Контроль звонков</button>
         <button type="button" data-view="analytics">Статистика</button>
       </nav>
       <section id="overview" class="view stack" aria-label="Обзор">
@@ -154,6 +155,40 @@
           </div>
         </div>
       </section>
+      <section id="calls" class="view stack" aria-label="Контроль звонков" hidden>
+        <div class="panel stack">
+          <div class="panel-head"><h2>Реальные переговоры</h2><div class="actions" id="calls-manager" hidden>
+            <button type="button" id="calls-open-import">Импорт XLSX</button>
+            <button type="button" class="quiet" id="calls-open-prompt">Промт для ChatGPT</button>
+            <button type="button" class="quiet" id="calls-open-rubrics">Чек-листы</button>
+          </div></div>
+          <div class="navigation call-tabs" aria-label="Разделы контроля звонков">
+            <button type="button" data-call-tab="list" aria-pressed="true">Все звонки</button>
+            <button type="button" data-call-tab="department">Статистика отдела</button>
+            <button type="button" data-call-tab="people">Статистика продавцов</button>
+            <button type="button" data-call-tab="attention">Клиенты, требующие внимания</button>
+            <button type="button" data-call-tab="actions">Назначенные действия</button>
+            <button type="button" data-call-tab="matrix">Матрица ошибок</button>
+          </div>
+          <details id="calls-filter-panel">
+            <summary>Фильтры</summary>
+            <form id="calls-filters" class="call-filters">
+              <label id="calls-filter-owner">Продавец<select name="seller_id"></select></label>
+              <label>С даты<input name="from" type="date"></label><label>По дату<input name="until" type="date"></label>
+              <label>Направление<select name="call_type"></select></label>
+              <label>Модель<select name="car_model"></select></label>
+              <label>Оценка<select name="score"><option value="">Все</option><option value="scored">С баллами</option><option value="qualitative">Без баллов</option></select></label>
+              <label>От баллов<input name="min" type="number" step="any"></label>
+              <label>До баллов<input name="max" type="number" step="any"></label>
+              <label>Теплота в конце<select name="warmth"></select></label>
+              <label>Договорённость<select name="agreement"><option value="">Все</option><option value="any">Есть согласованный шаг</option><option value="visit">Согласован визит</option><option value="contact">Согласован контакт</option><option value="none">Согласованного шага нет</option></select></label>
+              <label>Действие<select name="action_status"></select></label>
+              <button type="reset" class="quiet">Сбросить фильтры</button>
+            </form>
+          </details>
+        </div>
+        <div id="calls-content" class="panel stack" aria-live="polite"></div>
+      </section>
       <section id="analytics" class="view stack" aria-label="Статистика" hidden>
         <div class="panel stack"><div class="panel-head"><h2 id="analytics-title">Статистика</h2><button id="export-history" type="button" class="quiet" hidden>Скачать историю для Excel</button></div><p class="muted">Рейтинг по подтверждённым оценкам за полный цикл. Динамика сгруппирована по режиму, версии чек-листа и шкале.</p><div id="team-stats"></div></div>
         <div class="panel stack"><div class="panel-head"><h2>Матрица компетенций</h2></div>
@@ -166,6 +201,90 @@
     </div>
   </main>
 
+  <dialog id="calls-import" aria-labelledby="calls-import-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-import-title">Импорт анализов звонков</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <form id="calls-import-form" class="stack">
+        <label>Файлы анализа XLSX<input name="workbooks" type="file" accept=".xlsx" multiple required></label>
+        <p class="muted">Один файл на звонок. Используйте обезличенную расшифровку и идентификатор клиента из CRM.</p>
+        <button type="submit">Проверить файлы</button>
+      </form>
+      <p class="form-error" id="calls-import-error" hidden role="alert"></p>
+      <div id="calls-import-results" class="stack"></div>
+    </div>
+  </dialog>
+  <dialog id="calls-detail" aria-labelledby="calls-detail-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-detail-title">Звонок</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <p class="form-error" id="calls-detail-error" hidden role="alert"></p>
+      <div id="calls-detail-content" class="stack"></div>
+    </div>
+  </dialog>
+  <dialog id="calls-action" aria-labelledby="calls-action-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-action-title">Действие</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <form id="calls-action-form" class="stack">
+        <fieldset id="calls-action-edit" class="stack">
+          <label>Действие<textarea name="action" rows="2" maxlength="4000" required></textarea></label>
+          <label>Причина<textarea name="reason" rows="2" maxlength="4000"></textarea></label>
+          <div class="form-grid">
+            <label>Приоритет<select name="priority"><option value="">Не указан</option><option>Высокий</option><option>Средний</option><option>Низкий</option></select></label>
+            <label>Срок<input name="due_date" type="date"></label>
+          </div>
+          <label>Пример фразы<textarea name="example_phrase" rows="2" maxlength="4000"></textarea></label>
+          <label>Ожидаемый результат<textarea name="expected_result" rows="2" maxlength="4000"></textarea></label>
+        </fieldset>
+        <label id="calls-action-result">Фактический результат<textarea name="result_comment" rows="3" maxlength="4000"></textarea></label>
+        <p id="calls-action-error" class="form-error" hidden role="alert"></p>
+        <div class="actions">
+          <button type="submit" id="calls-action-save">Сохранить</button>
+          <button type="submit" id="calls-action-assign" value="assign">Назначить</button>
+          <button type="button" id="calls-action-cancel" class="quiet">Отменить действие</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="calls-prompt" aria-labelledby="calls-prompt-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-prompt-title">Анализ реальных звонков LADA</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <label>Версия чек-листа<select id="calls-prompt-rubric"></select></label>
+      <label>Промт для отдельного чата<textarea id="calls-prompt-text" rows="10" readonly></textarea></label>
+      <div class="actions"><button type="button" id="calls-copy-prompt">Скопировать промт</button><a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a></div>
+    </div>
+  </dialog>
+  <dialog id="calls-rubrics" aria-labelledby="calls-rubrics-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-rubrics-title">Чек-листы реальных звонков</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="calls-rubric-list" class="stack"></div>
+      <form id="calls-rubric-form" class="stack">
+        <div class="form-grid">
+          <label>Код чек-листа<input name="checklist_id" maxlength="100" required></label>
+          <label>Версия<input name="version" maxlength="100" required></label>
+          <label>Название<input name="title" maxlength="180" required></label>
+          <label>Утверждённая формула<select name="method" required><option value="">Выберите</option><option value="sum">Сумма с учётом штрафов</option><option value="sum_floor_0">Сумма со штрафами, минимум 0</option></select></label>
+        </div>
+        <div id="calls-rubric-criteria" class="stack"></div>
+        <div class="actions"><button type="button" class="quiet" id="calls-rubric-add">Добавить критерий</button><button type="button" class="quiet" id="calls-rubric-new">Новая версия</button></div>
+        <p class="form-error" id="calls-rubric-error" hidden role="alert"></p>
+        <div class="actions"><button type="submit" value="draft" class="quiet">Сохранить черновик</button><button type="submit" value="approve">Утвердить версию</button></div>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="calls-outcome" aria-labelledby="calls-outcome-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-outcome-title">Подтверждённый итог по клиенту</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <form id="calls-outcome-form" class="stack">
+        <div class="form-grid">
+          <label>Фактический визит<select name="visit"><option value="">Нет данных</option><option value="yes">Был</option><option value="no">Не состоялся</option></select></label>
+          <label>Фактическая продажа<select name="sale"><option value="">Нет данных</option><option value="yes">Состоялась</option><option value="no">Не состоялась</option></select></label>
+        </div>
+        <label>Источник<select name="source"><option value="">Выберите источник</option><option>CRM</option><option>Отчёт сотрудника</option></select></label>
+        <label>Подтверждение<input name="evidence" maxlength="300" placeholder="Например, номер события CRM"></label>
+        <p class="form-error" id="calls-outcome-error" hidden role="alert"></p>
+        <button type="submit">Сохранить фактический итог</button>
+      </form>
+    </div>
+  </dialog>
   <dialog id="kb-reader" aria-labelledby="kb-reader-title">
     <div class="dialog-body stack">
       <div class="panel-head"><h2 id="kb-reader-title"></h2><button type="button" class="quiet close-dialog">Закрыть</button></div>

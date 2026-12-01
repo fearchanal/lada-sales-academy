@@ -499,5 +499,17 @@ export function createKnowledge({ db, admin, sellers, defaults, read, pageRows, 
   });
   $('kb-assign-form').addEventListener('submit', event => run(event, assign, event.submitter, $('kb-assign-error')));
 
-  return { load, reset, getPublished, readAssigned };
+  async function openCategoryByTitle(title) {
+    await load();
+    const category = categories.find(item => item.title === title);
+    if (category) {
+      section = category.section;
+      categoryId = category.id;
+    }
+    $('kb-search').value = '';
+    show('knowledge');
+    render();
+  }
+
+  return { load, reset, getPublished, readAssigned, openCategoryByTitle };
 }

@@ -82,7 +82,7 @@ function xmlText(node) {
     .replace(/_x([0-9a-f]{4})_/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
 }
 
-async function openWorkbook(file) {
+async function openWorkbook(file, rowLimit) {
   if (!file?.name.toLowerCase().endsWith('.xlsx') || !file.size || file.size > maxArchive) {
     throw new Error('Для каждого файла нужен Excel .xlsx размером до 2 МБ.');
   }
@@ -106,7 +106,7 @@ async function openWorkbook(file) {
       if (!data) throw workbookError();
       for (const row of tags(data, 'row')) {
         const number = Number(row.getAttribute('r'));
-        if (!Number.isInteger(number) || number < 1 || number > 501 || rows.has(number)) throw workbookError();
+        if (!Number.isInteger(number) || number < 1 || number > rowLimit || rows.has(number)) throw workbookError();
         const values = Array(columns).fill('');
         for (const cell of tags(row, 'c')) {
           const address = /^([A-Z]+)([1-9]\d*)$/.exec(cell.getAttribute('r'));
@@ -139,13 +139,13 @@ function checkHeader(rows, index, headers, name) {
   }
 }
 
-function records(rows, first) {
+export function records(rows, first) {
   return [...rows].filter(([index, row]) => index >= first && row.some(cell => cell.trim()))
     .sort(([left], [right]) => left - right).map(([, row]) => row);
 }
 
 
-function fields(rows, keys, sheet) {
+export function fields(rows, keys, sheet) {
   const values = Object.create(null);
   for (const [label, raw] of records(rows, 2)) {
     const key = label.trim();
@@ -158,9 +158,9 @@ function fields(rows, keys, sheet) {
   return values;
 }
 
-async function sheetsFrom(file, schema) {
+export async function sheetsFrom(file, schema, rowLimit = 501) {
   try {
-    const { sheetNames, readSheet } = await openWorkbook(file);
+    const { sheetNames, readSheet } = await openWorkbook(file, rowLimit);
     if (sheetNames.length !== schema.length || schema.some(([name]) => !sheetNames.includes(name))) {
       throw new Error(`Нужны листы ${schema.map(([name]) => '«' + name + '»').join(', ')}.`);
     }
@@ -201,7 +201,7 @@ export async function readDialogueWorkbook(file) {
   return { parameters, legend, turns };
 }
 
-function points(text) {
+export function points(text) {
   if (!text) return null;
   if (!/^-?\d+(?:[.,]\d+)?$/.test(text)) throw new Error('В столбцах баллов допустимы только числа или пустые ячейки.');
   const value = Number(text.replace(',', '.'));
@@ -209,13 +209,13 @@ function points(text) {
   return value;
 }
 
-function analysisCell(key, raw) {
+export function analysisCell(key, raw) {
   const value = raw.trim();
   if (['score','max_score'].includes(key)) return points(value);
   if (key !== 'turn_ids') return value;
   if (!value) return [];
   const tokens = value.split(/[,;\s]+/);
-  if (tokens.some(token => !/^[1-9]\d{0,2}$/.test(token))) throw new Error('Номера реплик в анализе укажите числами через запятую.');
+  if (tokens.some(token => !/^[1-9]\d{0,4}$/.test(token))) throw new Error('Номера реплик в анализе укажите числами через запятую.');
   return [...new Set(tokens.map(Number))];
 }
 
