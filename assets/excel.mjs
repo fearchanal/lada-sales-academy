@@ -1,4 +1,4 @@
-import { options, workbookFields, workbookHeaders } from './training.mjs?v=knowledge-base';
+import { version, dialogueKeys, legendKeys, dialogueSheets, analysisKeys, overallKeys, analysisSheets } from './protocol.mjs?v=central-review';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const maxArchive = 2 * 1024 * 1024;
@@ -32,6 +32,9 @@ function zipEntries(buffer) {
     cursor = next;
   }
   if (cursor !== end) throw workbookError();
+  if ([...entries.keys()].some(name => /(^|\/)(?:vba[^/]*\.bin|externalLinks|embeddings|activeX|macrosheets|queryTables|connections\.xml)(\/|$)/i.test(name))) {
+    throw new Error('В Excel обнаружены макросы, внешние подключения или встроенные объекты.');
+  }
 
   return async name => {
     const file = entries.get(name);
@@ -89,7 +92,8 @@ async function openWorkbook(file) {
     const relationships = parseXml(await entry('xl/_rels/workbook.xml.rels'));
     const strings = await entry('xl/sharedStrings.xml');
     const shared = strings ? tags(parseXml(strings), 'si').map(xmlText) : [];
-    return async (name, columns) => {
+    const sheetNames = tags(workbook, 'sheet').map(sheet => sheet.getAttribute('name'));
+    const readSheet = async (name, columns) => {
       const sheet = tags(workbook, 'sheet').find(item => item.getAttribute('name') === name);
       if (!sheet) throw new Error(`В Excel не найден лист «${name}».`);
       const id = [...sheet.attributes].find(attribute => attribute.localName === 'id')?.value;
@@ -102,13 +106,15 @@ async function openWorkbook(file) {
       if (!data) throw workbookError();
       for (const row of tags(data, 'row')) {
         const number = Number(row.getAttribute('r'));
-        if (!Number.isInteger(number) || number < 1 || number > 300 || rows.has(number)) throw workbookError();
+        if (!Number.isInteger(number) || number < 1 || number > 501 || rows.has(number)) throw workbookError();
         const values = Array(columns).fill('');
         for (const cell of tags(row, 'c')) {
           const address = /^([A-Z]+)([1-9]\d*)$/.exec(cell.getAttribute('r'));
           if (!address || Number(address[2]) !== number) throw workbookError();
           const type = cell.getAttribute('t');
-          if (tags(cell, 'f').length || type === 'e') throw new Error(`Уберите формулы и ошибки на листе «${name}».`);
+          if (tags(cell, 'f').length || (type && !['n','s','str','inlineStr','d'].includes(type))) {
+            throw new Error(`На листе «${name}» допускаются только текст и числа без формул.`);
+          }
           const value = tags(cell, 'v')[0]?.textContent ?? '';
           const text = type === 'inlineStr' ? xmlText(cell) : type === 's' ? shared[Number(value)] : value;
           if (typeof text !== 'string') throw workbookError();
@@ -120,6 +126,7 @@ async function openWorkbook(file) {
       }
       return rows;
     };
+    return { sheetNames, readSheet };
   } catch (error) {
     if (error instanceof Error && /[а-яё]/i.test(error.message)) throw error;
     throw workbookError();
@@ -137,117 +144,103 @@ function records(rows, first) {
     .sort(([left], [right]) => left - right).map(([, row]) => row);
 }
 
-function checkId(id) {
-  if (!trainingNumber.test(id)) throw new Error('В Excel не указан корректный номер тренировки.');
-  return id.toLowerCase();
+
+function fields(rows, keys, sheet) {
+  const values = Object.create(null);
+  for (const [label, raw] of records(rows, 2)) {
+    const key = label.trim();
+    if (!keys.includes(key) || Object.hasOwn(values, key)) {
+      throw new Error(`Лист «${sheet}» содержит неизвестный или повторяющийся ключ.`);
+    }
+    values[key] = raw.trim();
+  }
+  if (keys.some(key => !Object.hasOwn(values, key))) throw new Error(`На листе «${sheet}» пропущены обязательные ключи.`);
+  return values;
 }
 
-function checkSettings(text) {
-  let settings;
+async function sheetsFrom(file, schema) {
   try {
-    settings = JSON.parse(text);
-  } catch {
-    throw new Error('В оценке повреждены параметры тренировки. Попросите ChatGPT повторить экспорт Excel.');
+    const { sheetNames, readSheet } = await openWorkbook(file);
+    if (sheetNames.length !== schema.length || schema.some(([name]) => !sheetNames.includes(name))) {
+      throw new Error(`Нужны листы ${schema.map(([name]) => '«' + name + '»').join(', ')}.`);
+    }
+    return await Promise.all(schema.map(async ([name, headers]) => {
+      const rows = await readSheet(name, headers.length);
+      checkHeader(rows, 1, headers, name);
+      return rows;
+    }));
+  } catch (error) {
+    if (error instanceof Error && /[а-яё]/i.test(error.message)) throw error;
+    throw workbookError();
   }
-  const parameters = settings?.params;
-  if (!trainingNumber.test(settings?.sellerId) || settings.taskId !== null && !trainingNumber.test(settings.taskId)
-    || settings.knowledgeMaterialId != null && !trainingNumber.test(settings.knowledgeMaterialId)
-    || settings.rubricId !== null && (typeof settings.rubricId !== 'string' || settings.rubricId.length > 100)
-    || !parameters || !Object.keys(options).every(key => Object.hasOwn(parameters, key)
-      && options[key].includes(String(parameters[key] ?? '')))) {
-    throw new Error('В оценке указаны некорректные параметры тренировки.');
-  }
-  const params = Object.fromEntries(Object.keys(options).map(key => [key, key === 'reply_limit'
-    ? Number(parameters[key]) || null : parameters[key]]));
-  return {
-    sellerId: settings.sellerId.toLowerCase(), taskId: settings.taskId?.toLowerCase() ?? null,
-    knowledgeMaterialId: settings.knowledgeMaterialId?.toLowerCase() ?? null, rubricId: settings.rubricId, params
-  };
 }
 
-function checkReferences(text, count) {
-  const refs = text.trim().split(/[,;\s]+/).map(Number);
-  if (!refs.every(number => Number.isInteger(number) && number >= 1 && number <= count)) {
-    throw new Error('В оценке есть ссылка на реплику, которой нет в файле диалога.');
-  }
-  return [...new Set(refs)];
+function checkMetadata(parameters) {
+  if (parameters.schema_version !== version || !trainingNumber.test(parameters.training_id)
+    || !trainingNumber.test(parameters.seller_id)) throw new Error('В файле неверный номер тренировки, сотрудника или версия формата.');
 }
 
-function collectMarks(rows, count, graded) {
-  const marks = Object.create(null);
-  for (const [rawId, title, ...fields] of rows) {
-    const id = rawId.trim();
-    const [percent, evidence, numbers] = graded ? fields : ['', ...fields];
-    if (!/^[1-9]\d{0,2}$/.test(id) || Object.hasOwn(marks, id) || !title.trim() || !evidence.trim()
-      || evidence.length > 180 || graded && !['0', '50', '100'].includes(percent.trim())) {
-      throw new Error('Проверьте номера, баллы и факты на листах «Критерии» и «Штрафы».');
-    }
-    const refs = checkReferences(numbers, count).map(number => `[#${number}]`).join(' ');
-    const fact = `${evidence.trim()} ${refs}`;
-    marks[id] = graded ? { percent: Number(percent), evidence: fact } : fact;
+export async function readDialogueWorkbook(file) {
+  const [meta, portrait, dialogue] = await sheetsFrom(file, dialogueSheets);
+  const parameters = fields(meta, dialogueKeys, 'Параметры');
+  checkMetadata(parameters);
+  if (!['завершена','прервана'].includes(parameters.status) || !parameters.outcome || !parameters.seller_name) {
+    throw new Error('Заполните фамилию продавца, статус и фактический итог игры.');
   }
-  return marks;
-}
-
-export async function readResultWorkbooks(dialogueFile, reportFile) {
-  const [dialogueBook, reportBook] = await Promise.all([openWorkbook(dialogueFile), openWorkbook(reportFile)]);
-  const [dialogueRows, summaryRows, criteriaRows, penaltyRows] = await Promise.all([
-    dialogueBook('Диалог', 3), reportBook('Оценка', 2),
-    reportBook('Критерии', 5), reportBook('Штрафы', 4)
-  ]);
-  if (dialogueRows.get(1)?.[0].trim() !== 'Номер тренировки') throw workbookError();
-  const id = checkId(dialogueRows.get(1)[1].trim());
-  checkHeader(dialogueRows, 3, workbookHeaders.dialogue, 'Диалог');
-  checkHeader(summaryRows, 1, workbookHeaders.review, 'Оценка');
-  checkHeader(criteriaRows, 1, workbookHeaders.criteria, 'Критерии');
-  checkHeader(penaltyRows, 1, workbookHeaders.penalties, 'Штрафы');
-
-  const summary = new Map();
-  for (const [key, value] of records(summaryRows, 2)) {
-    if (!['Номер тренировки', 'Параметры', ...Object.keys(workbookFields)].includes(key.trim()) || summary.has(key.trim())) {
-      throw new Error('На листе «Оценка» есть лишние или повторяющиеся поля.');
+  const legend = records(portrait, 2).map(([parameter, value]) => ({ parameter: parameter.trim(), value: value.trim() }));
+  if (legend.some(row => !row.parameter || !row.value) || new Set(legend.map(row => row.parameter)).size !== legend.length
+    || legendKeys.some(key => !legend.some(row => row.parameter === key))) throw new Error('На листе «Легенда» пропущены параметры покупателя.');
+  const turns = records(dialogue, 2).map(([id, role, text], index) => {
+    if (id.trim() !== String(index + 1) || !['seller','customer'].includes(role.trim()) || !text.trim()) {
+      throw new Error('Проверьте последовательную нумерацию, роли seller и customer и текст каждой реплики.');
     }
-    summary.set(key.trim(), value.trim());
-  }
-  if (id !== checkId(summary.get('Номер тренировки') ?? '')) throw new Error('Файлы относятся к разным тренировкам.');
-
-  const rows = records(dialogueRows, 4);
-  const roles = new Set();
-  const turns = rows.map(([rawNumber, rawRole, text], index) => {
-    const role = rawRole.trim();
-    if (rawNumber.trim() !== String(index + 1) || !['Клиент', 'Продавец'].includes(role) || !text.trim()) {
-      throw new Error('В диалоге нужны последовательные номера, роли «Клиент» и «Продавец» и текст каждой реплики.');
-    }
-    roles.add(role);
-    return `[#${index + 1}] ${role}: ${text}`;
+    return { turn_id: index + 1, role: role.trim(), text };
   });
-  const dialogue = turns.join('\n\n');
-  if (roles.size !== 2 || dialogue.length > 250000) throw new Error('Проверьте полноту и длину диалога.');
+  if (!turns.some(turn => turn.role === 'customer') || (parameters.status === 'завершена' && !turns.some(turn => turn.role === 'seller'))
+    || turns.reduce((length, turn) => length + turn.text.length, 0) > 245000) throw new Error('Проверьте полноту и длину диалога.');
+  return { parameters, legend, turns };
+}
 
-  const settings = checkSettings(summary.get('Параметры'));
-  let offset = 0;
-  const turnOffsets = turns.map(turn => {
-    const start = offset;
-    offset += turn.length + 2;
-    return start;
-  });
-  const report = { format: 'lada-review-v1', turn_offsets: turnOffsets };
-  for (const [label, key] of Object.entries(workbookFields)) {
-    const value = summary.get(label) ?? '';
-    if (key !== 'rubric_id' && (!value || value.length > (key === 'outcome' ? 2000 : 4000))) {
-      throw new Error(`Проверьте поле «${label}» в оценке. Оно пропущено или слишком длинное.`);
-    }
-    for (const match of value.matchAll(/\[#(\d+)\]/g)) checkReferences(match[1], turns.length);
-    report[key] = value || null;
+function points(text) {
+  if (!text) return null;
+  if (!/^-?\d+(?:[.,]\d+)?$/.test(text)) throw new Error('В столбцах баллов допустимы только числа или пустые ячейки.');
+  const value = Number(text.replace(',', '.'));
+  if (!Number.isFinite(value) || Math.abs(value) > 10000) throw new Error('Проверьте допустимый диапазон баллов.');
+  return value;
+}
+
+function analysisCell(key, raw) {
+  const value = raw.trim();
+  if (['score','max_score'].includes(key)) return points(value);
+  if (key !== 'turn_ids') return value;
+  if (!value) return [];
+  const tokens = value.split(/[,;\s]+/);
+  if (tokens.some(token => !/^[1-9]\d{0,2}$/.test(token))) throw new Error('Номера реплик в анализе укажите числами через запятую.');
+  return [...new Set(tokens.map(Number))];
+}
+
+export async function readAnalysisWorkbook(file) {
+  const sheets = await sheetsFrom(file, analysisSheets);
+  const parameters = fields(sheets[0], analysisKeys, 'Параметры');
+  checkMetadata(parameters);
+  if (!['ready','requires_clarification'].includes(parameters.analysis_status)) throw new Error('Укажите допустимый статус analysis_status.');
+  const totals = fields(sheets[1], overallKeys, 'Общий результат');
+  const overall = Object.fromEntries(Object.entries(totals).map(([key, text]) => [key, analysisCell(key, text)]));
+  const result = { parameters, overall };
+  for (const [index, [, headers, key]] of analysisSheets.entries()) {
+    if (index < 2) continue;
+    result[key] = records(sheets[index], 2).map(row =>
+      Object.fromEntries(headers.map((header, column) => [header, analysisCell(header, row[column])])));
   }
-  report.criterion_marks = collectMarks(records(criteriaRows, 2), turns.length, true);
-  report.penalty_marks = collectMarks(records(penaltyRows, 2), turns.length, false);
-  if ((report.rubric_id && report.rubric_id !== settings.rubricId)
-    || Boolean(report.rubric_id) !== Boolean(Object.keys(report.criterion_marks).length)
-    || !report.rubric_id && Object.keys(report.penalty_marks).length) {
-    throw new Error('Версия чек-листа и строки оценивания не совпадают.');
+  if (JSON.stringify(result).length > 235000) throw new Error('Сократите текст анализа и повторите выгрузку Excel.');
+  return result;
+}
+
+export async function workbookBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let raw = '';
+  for (let offset = 0; offset < bytes.length; offset += 16384) {
+    raw += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
   }
-  const text = JSON.stringify(report);
-  if (text.length > 25000) throw new Error('Разбор слишком длинный. Попросите ChatGPT сократить комментарии и повторить экспорт.');
-  return { id, settings, dialogue, report: { text, structured: true, outcome: report.outcome } };
+  return btoa(raw);
 }

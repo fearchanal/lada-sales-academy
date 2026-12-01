@@ -152,3 +152,12 @@ td .muted { white-space: nowrap; }
   .kb-categories { display: flex; overflow: auto; padding: .2rem .15rem .35rem; }
   .kb-categories button { flex: 0 0 auto; max-width: 15rem; }
 }
+
+.review-grid { display:grid; gap:.6rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); margin:0; }
+.review-grid > div { background:#181d21; border:1px solid var(--line); border-radius:.45rem; padding:.65rem; min-width:0; }
+.review-grid dt { color:var(--muted); font-size:.9rem; }
+.review-grid dd { margin:0; overflow-wrap:anywhere; }
+.turn-list { display:grid; gap:.4rem; }
+.review-rows { display:grid; gap:.6rem; }
+.review-rows > article { display:grid; gap:.25rem; }
+.review-actions { margin-top:.4rem; }

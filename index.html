@@ -7,9 +7,9 @@
   <meta name="robots" content="noindex, nofollow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://ywyiemypzojrfsizxyuh.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Академия продаж · Автокласс РДС LADA</title>
-  <link rel="stylesheet" href="assets/academy.css?v=knowledge-base">
+  <link rel="stylesheet" href="assets/academy.css?v=central-review">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=knowledge-base"></script>
+  <script type="module" src="assets/academy.mjs?v=central-review"></script>
 </head>
 <body>
   <header class="masthead">
@@ -45,6 +45,7 @@
         <button type="button" data-view="overview" aria-current="page">Обзор</button>
         <button type="button" data-view="game">Новая тренировка</button>
         <button type="button" data-view="history">История</button>
+        <button type="button" data-view="review-queue" hidden>Тренировки на проверку <span id="review-count"></span></button>
         <button type="button" data-view="tasks">Задания и планы</button>
         <button type="button" data-view="knowledge">База знаний</button>
         <button type="button" data-view="analytics">Статистика</button>
@@ -84,36 +85,36 @@
           <div id="prompt-tools" class="stack" hidden>
             <label>Промт для ChatGPT<textarea id="prompt" readonly rows="8"></textarea></label>
             <div class="actions"><button id="copy" type="button">Скопировать промт</button><a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a></div>
-            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. После игры скачайте из чата диалог и оценку.</p>
+            <p class="muted">Вставьте промт в новый чат. Для голосовой тренировки сначала отправьте текст, затем включите голос. После игры скачайте один Excel-файл с диалогом.</p>
           </div>
         </section>
-        <section class="panel stack">
-          <h2 id="submit-title" tabindex="-1">Результат игры продавца</h2>
-          <p class="muted">Выберите два Excel-файла из одной тренировки. Учебный пример откроется для просмотра. Результат продавца появится в истории.</p>
+        <section class="panel stack" id="dialogue-submission" hidden>
+          <h2 id="submit-title" tabindex="-1">Отправить диалог</h2>
+          <p class="muted">Выберите один Excel-файл, который ChatGPT выдал после игры. После предпросмотра диалог поступит на проверку РОПу.</p>
           <form id="excel-result" class="stack">
-            <label>Диалог<input type="file" name="dialogue_file" accept=".xlsx" required></label>
-            <label>Оценка<input type="file" name="review_file" accept=".xlsx" required></label>
-            <button type="submit">Загрузить результат</button>
+            <label>Диалог XLSX<input type="file" name="dialogue_file" accept=".xlsx" required></label>
+            <button type="submit">Предпросмотр диалога</button>
           </form>
-          <details>
-            <summary>Отправить текстом</summary>
-            <form id="result" class="stack">
-              <p class="muted">Если в чате не получилось создать Excel, вставьте диалог и текстовый отчёт.</p>
-              <label>Полный диалог<textarea name="dialogue" minlength="12" maxlength="250000" rows="9" required placeholder="Покупатель: …&#10;Продавец: …"></textarea></label>
-              <label>Итог игры<textarea name="outcome" rows="2" maxlength="2000" placeholder="Например, договорились о тест-драйве"></textarea></label>
-              <label>Разбор ChatGPT<textarea name="academy_report" rows="5" maxlength="25000" placeholder="Вставьте финальный ответ ChatGPT или итоговый блок отчёта" required></textarea></label>
-              <label>Ссылка на учебный чат<input name="academy_shared_url" type="url" maxlength="170" placeholder="https://chatgpt.com/share/…"><small>Необязательно. По опубликованной ссылке диалог доступен любому, у кого она есть.</small></label>
-              <button type="submit" id="submit-result">Отправить результат</button>
-            </form>
-          </details>
         </section>
+      </section>
+      <section id="review-queue" class="view stack" aria-label="Тренировки на проверку" hidden>
+        <div class="panel stack">
+          <div class="form-grid">
+            <label>Продавец<select id="queue-seller"></select></label>
+            <label>Направление<select id="queue-direction"></select></label>
+            <label>Дата с<input id="queue-from" type="date"></label>
+            <label>Дата по<input id="queue-to" type="date"></label>
+            <label>Статус проверки<select id="queue-status"><option value="">Все</option><option value="pending">Ожидает проверки</option><option value="clarification">Требует уточнения</option><option value="returned">Возвращена</option><option value="confirmed">Проверена</option></select></label>
+          </div>
+          <div id="queue-list" class="stack"></div>
+        </div>
       </section>
       <section id="history" class="view stack" aria-label="История" hidden>
         <div class="panel stack">
           <div class="panel-head"><h2>Тренировки и разборы</h2><span class="muted" id="history-count"></span></div>
           <div class="form-grid">
             <label id="history-seller-field" hidden>Продавец<select id="history-seller"></select></label>
-            <label>Статус<select id="history-status"><option value="">Все результаты</option><option value="pending">Без разбора</option><option value="reviewed">С разбором</option></select></label>
+            <label>Статус<select id="history-status"><option value="">Все результаты</option><option value="registered">Промт готов</option><option value="pending">Ожидает проверки</option><option value="clarification">Требует уточнения</option><option value="returned">Возвращена</option><option value="confirmed">Проверена</option><option value="legacy">Архив</option></select></label>
           </div>
           <div id="history-list" class="stack"></div>
         </div>
@@ -154,12 +155,13 @@
         </div>
       </section>
       <section id="analytics" class="view stack" aria-label="Статистика" hidden>
-        <div class="panel stack"><div class="panel-head"><h2 id="analytics-title">Статистика</h2><button id="export-history" type="button" class="quiet" hidden>Скачать историю для Excel</button></div><p class="muted">Рейтинг по среднему баллу за полный цикл. В динамике указан источник оценки. Если РОП выставил балл по той же игре, учитывается его оценка.</p><div id="team-stats"></div></div>
+        <div class="panel stack"><div class="panel-head"><h2 id="analytics-title">Статистика</h2><button id="export-history" type="button" class="quiet" hidden>Скачать историю для Excel</button></div><p class="muted">Рейтинг по подтверждённым оценкам за полный цикл. Динамика сгруппирована по режиму, версии чек-листа и шкале.</p><div id="team-stats"></div></div>
         <div class="panel stack"><div class="panel-head"><h2>Матрица компетенций</h2></div>
           <p class="muted">Средний процент по оценённым критериям без штрафов. Для коммерческого предложения и возражений используются связанные критерии оригинального листа.</p>
           <ul class="matrix-key" aria-label="Уровни компетенций"><li class="level-strong">≥85% · сильный навык</li><li class="level-develop">75–84% · требует развития</li><li class="level-weak">&lt;75% · слабый навык</li><li>— · нет оценки</li></ul>
           <div id="matrix"></div>
         </div>
+        <div class="panel stack"><h2>История ошибок и рекомендации</h2><div id="analytics-feedback" class="stack"></div></div>
       </section>
     </div>
   </main>
@@ -246,22 +248,42 @@
       <div id="detail-content" class="stack"></div>
     </div>
   </dialog>
-  <dialog id="review-dialog" aria-labelledby="review-title">
+  <dialog id="dialogue-preview" aria-labelledby="dialogue-preview-title">
     <div class="dialog-body stack">
-      <div class="panel-head"><h2 id="review-title">Разбор результата</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
-      <div id="review-context" class="stack"></div>
-      <form id="review-form" class="stack">
-        <label>Формат разбора<select id="review-mode"><option value="notes">Разбор без баллов</option><option value="score">Оценка по конкурсному листу</option></select></label>
-        <div id="review-scoring" class="stack" hidden></div>
-        <label>Что получилось<textarea name="strengths" rows="2" maxlength="8000"></textarea></label>
-        <label>Ошибки и упущенные возможности<textarea name="mistakes" rows="2" maxlength="8000"></textarea></label>
-        <label>Конкретные действия продавца<textarea name="recommendations" rows="3" maxlength="8000" required></textarea></label>
-        <label>Действия РОПа<textarea name="manager_actions" rows="3" maxlength="8000" required></textarea></label>
-        <p class="form-error" id="review-error" role="alert" hidden></p>
-        <button type="submit">Сохранить разбор</button>
-      </form>
+      <div class="panel-head"><h2 id="dialogue-preview-title">Предпросмотр диалога</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="dialogue-preview-content" class="stack"></div>
+      <p class="form-error" id="dialogue-preview-error" role="alert" hidden></p>
+      <button type="button" id="send-dialogue">Отправить на проверку</button>
     </div>
   </dialog>
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="review-title">Проверка тренировки</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="review-context" class="stack"></div>
+      <div class="actions">
+        <button type="button" id="review-download">Скачать диалог XLSX</button>
+        <button type="button" id="review-copy" class="quiet">Скопировать промт проверки</button>
+        <a class="button quiet" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Открыть ChatGPT</a>
+      </div>
+      <details><summary>Промт для отдельного чата ChatGPT</summary><label>Промт проверки<textarea id="review-prompt" rows="6" readonly></textarea></label></details>
+      <form id="analysis-import" class="stack">
+        <label>Файл анализа XLSX<input type="file" name="analysis_file" accept=".xlsx" required></label>
+        <button type="submit">Загрузить анализ</button>
+      </form>
+      <div id="analysis-preview" class="stack" hidden></div>
+      <div id="analysis-actions" class="actions" hidden>
+        <button type="button" id="review-confirm">Подтвердить оценку</button>
+        <button type="button" id="review-save-draft" class="quiet">Сохранить черновик анализа</button>
+      </div>
+      <form id="review-return" class="stack">
+        <label>Комментарий к возврату<textarea name="comment" rows="2" maxlength="4000" required></textarea></label>
+        <button type="submit" class="quiet">Вернуть на доработку</button>
+      </form>
+      <p class="form-error" id="review-error" role="alert" hidden></p>
+      <div id="review-versions" class="stack"></div>
+    </div>
+  </dialog>
+
   <dialog id="task-dialog" aria-labelledby="task-dialog-title">
     <div class="dialog-body stack">
       <div class="panel-head"><h2 id="task-dialog-title">Новое задание</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>

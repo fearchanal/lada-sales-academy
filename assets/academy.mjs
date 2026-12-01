@@ -1,11 +1,11 @@
 import {
-  options, defaults, directions, buildPrompt, prepareReviewReport,
+  options, defaults, buildPrompt,
   sharedChatUrl, scoringCriteria, scoringPenalties, reportDetails
-} from './training.mjs?v=knowledge-base';
+} from './training.mjs?v=central-review';
 import {
   stages, additionalSkills, competenceTotals, competenceLevel, planDraft, compareStages, spreadsheetCsv
 } from './progress.mjs?v=training-plan';
-import { readResultWorkbooks } from './excel.mjs?v=knowledge-base';
+import { createReview, reviewStatus } from './review.mjs?v=central-review';
 import { createKnowledge, knowledgeText } from './knowledge.mjs?v=knowledge-base';
 
 const $ = id => document.getElementById(id);
@@ -21,10 +21,8 @@ const state = {
   trainings: [],
   tasks: [],
   legacyTasks: [],
-  evaluations: new Map(),
-  legacyReviews: new Map(),
-  chatgptEvaluations: new Map(),
-  reportIds: new Set(),
+  attempts: new Map(),
+  confirmedReviews: new Map(),
   rubric: null,
   view: 'overview',
   sessionVersion: 0,
@@ -32,7 +30,6 @@ const state = {
   task: null,
   knowledgeMaterialId: null,
   generated: null,
-  review: null,
   taskDraft: null,
   rubricVersions: new Map()
 };
@@ -44,16 +41,11 @@ const dateOnly = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium', timeZone: 'Europe/Moscow'
 });
 const numeric = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-// The published sample belongs to a fictional seller and is displayed locally.
-const sampleWorkbooks = {
-  id: 'bac80dd3-5428-4efb-8ec4-2ebfe9c0da06',
-  sellerId: '11000000-0000-0000-0000-000000000002'
-};
-const scoreColumns = 'training_id,score,max_score,base_score,stage_scores,rubric_id,criterion_marks';
 const viewNames = {
   overview: 'Обзор',
   game: 'Новая тренировка',
   history: 'История',
+  'review-queue': 'Тренировки на проверку',
   tasks: 'Задания и планы',
   knowledge: 'База знаний',
   analytics: 'Статистика'
@@ -119,15 +111,9 @@ const sellers = () => state.people.filter(person => person.role === 'seller');
 const values = form => Object.fromEntries(new FormData(form));
 const field = (form, name) => form.elements.namedItem(name);
 const formattedDate = value => value ? dateOnly.format(new Date(value)) : 'Без срока';
-const reviewed = training => state.reportIds.has(training.id)
-  || state.evaluations.has(training.id) || state.legacyReviews.has(training.id);
-
-function evaluationForStats(training) {
-  const manager = state.evaluations.get(training.id);
-  if (manager?.score != null) return { ...manager, source: 'РОП' };
-  const chatgpt = state.chatgptEvaluations.get(training.id);
-  return chatgpt?.score != null ? { ...chatgpt, source: 'ChatGPT' } : null;
-}
+const trainingState = training => state.attempts.get(training.id)?.state ?? 'legacy';
+const evaluationForStats = training => state.confirmedReviews.get(training.id);
+const isDoneGame = training => training.game_status === 'завершена';
 
 function show(view, focus = true) {
   state.view = view;
@@ -152,10 +138,12 @@ function replaceOptions(select, list, selected = select.value) {
 function updatePeople() {
   const list = sellers().map(person => [person.id, person.full_name]);
   for (const id of ['game-seller', 'task-owner']) replaceOptions($(id), list);
-  for (const id of ['history-seller', 'task-seller']) replaceOptions($(id), [['', 'Все продавцы'], ...list]);
+  for (const id of ['history-seller', 'task-seller','queue-seller']) replaceOptions($(id), [['', 'Все продавцы'], ...list]);
   for (const id of ['game-seller-field', 'history-seller-field', 'task-seller-field', 'new-task', 'quick-plan', 'export-history']) {
     $(id).hidden = !admin();
   }
+  document.querySelector('[data-view="review-queue"]').hidden = !admin();
+  $('dialogue-submission').hidden = admin();
   $('assign-game').hidden = !admin() || Boolean(state.task || state.knowledgeMaterialId);
 }
 
@@ -177,24 +165,26 @@ async function refresh() {
   const result = await Promise.all([
     pageRows('profiles', 'id,full_name,role', ['id']),
     pageRows('trainings', 'id,seller_id,direction,car_model,difficulty,customer_type,reply_limit,game_format,outcome,created_at,academy_task_id', ['created_at','id']),
-    pageRows('academy_evaluations', scoreColumns, ['updated_at','training_id']),
-    pageRows('reviews', 'training_id,score,max_score,reviewed_at', ['reviewed_at','training_id'], query => query.eq('confirmed', true)),
+    pageRows('academy_attempts', 'id,seller_id,seller_name,parameters,task_id,material_id,checklist_id,checklist_version,state,source_revision,current_review_id,return_comment,created_at', ['created_at','id']),
+    pageRows('academy_dialogue_files', 'training_id,revision,game_status', ['training_id','revision']),
+    pageRows('academy_review_revisions', 'id,training_id,score,max_score,stage_scores,criterion_marks,rubric_id,checklist_version,errors:payload->errors,recommendations:payload->recommendations', ['created_at','id'], query => query.not('confirmed_at','is',null)),
     pageRows('academy_tasks', '*', ['created_at','id']),
     pageRows('assignments', '*', ['created_at','id']),
     pageRows('learning_plans', '*', ['created_at','id']),
-    pageRows('academy_rubrics', '*', ['version_at','id']),
-    pageRows('academy_chatgpt_evaluations', scoreColumns, ['updated_at','training_id']),
-    pageRows('trainings', 'id', ['id'], query => query.not('academy_report', 'is', null))
+    pageRows('academy_rubrics', '*', ['version_at','id'])
   ]);
   if (sessionVersion !== state.sessionVersion || refreshVersion !== state.refreshVersion) return;
-  const [people, trainings, evaluations, legacyReviews, tasks, oldAssignments, oldPlans, rubrics, chatgptEvaluations, reports] = result;
+  const [people, trainings, attempts, files, reviews, tasks, oldAssignments, oldPlans, rubrics] = result;
   state.people = people.sort((a, b) => a.full_name.localeCompare(b.full_name, 'ru'));
-  state.trainings = trainings;
+  state.attempts = new Map(attempts.map(row => [row.id, row]));
+  const gameStatuses = new Map(files.map(file => [file.training_id + '/' + file.revision, file.game_status]));
+  state.trainings = trainings.map(training => {
+    const attempt = state.attempts.get(training.id);
+    return { ...training, game_status: gameStatuses.get(training.id + '/' + attempt?.source_revision) };
+  });
   state.tasks = tasks;
-  state.evaluations = new Map(evaluations.map(entry => [entry.training_id, entry]));
-  state.legacyReviews = new Map(legacyReviews.map(entry => [entry.training_id, entry]));
-  state.chatgptEvaluations = new Map(chatgptEvaluations.map(entry => [entry.training_id, entry]));
-  state.reportIds = new Set(reports.map(entry => entry.id));
+  state.confirmedReviews = new Map(reviews.filter(row => state.attempts.get(row.training_id)?.current_review_id === row.id)
+    .map(row => [row.training_id, { ...row, source: 'РОП' }]));
   state.rubric = rubrics[0] ?? null;
   state.rubricVersions = new Map(rubrics.map(rubric => [rubric.id, rubric]));
   state.legacyTasks = [
@@ -206,6 +196,7 @@ async function refresh() {
   renderHistory();
   renderTasks();
   renderAnalytics();
+  reviewFlow.renderQueue(state.trainings, state.attempts);
   if (state.view === 'knowledge') await knowledge.load();
 }
 
@@ -232,21 +223,22 @@ function clearSession() {
   state.refreshVersion++;
   Object.assign(state, {
     profile: null, people: [], trainings: [], tasks: [], legacyTasks: [], rubric: null,
-    evaluations: new Map(), legacyReviews: new Map(), chatgptEvaluations: new Map(), reportIds: new Set(),
+    attempts: new Map(), confirmedReviews: new Map(),
     task: null, generated: null,
-    review: null, taskDraft: null, rubricVersions: new Map()
+    taskDraft: null, rubricVersions: new Map()
   });
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   for (const id of ['who','metrics','overview-work','overview-history','history-list','task-list',
-    'team-stats','matrix','detail-content','review-context','review-scoring','task-parameters']) $(id).replaceChildren();
-  for (const id of ['game-seller','task-owner','history-seller','task-seller']) $(id).replaceChildren();
-  for (const id of ['auth','result','excel-result','review-form','task-form']) $(id).reset();
+    'team-stats','matrix','detail-content','task-parameters','analytics-feedback']) $(id).replaceChildren();
+  for (const id of ['game-seller','task-owner','history-seller','task-seller','queue-seller']) $(id).replaceChildren();
+  for (const id of ['auth','task-form']) $(id).reset();
   $('history-status').value = '';
   $('task-status').value = '';
   $('account').hidden = true;
   $('app').hidden = true;
   $('login').hidden = false;
   knowledge.reset();
+  reviewFlow.reset();
   resetGame();
 }
 
@@ -275,19 +267,26 @@ function scoreLabel(review) {
 }
 
 function trainingCard(training) {
-  const managerReview = state.evaluations.get(training.id) ?? state.legacyReviews.get(training.id);
-  const scored = evaluationForStats(training);
-  const hasReport = state.reportIds.has(training.id);
-  const status = scored ? `${scoreLabel(scored)} · ${scored.source}`
-    : hasReport ? 'Разбор ChatGPT получен'
-    : managerReview ? `${scoreLabel(managerReview)} · РОП` : 'Без разбора';
+  const attempt = state.attempts.get(training.id);
+  const review = evaluationForStats(training);
   const title = `${training.car_model} · ${training.direction}`;
   const meta = [admin() ? sellerName(training.seller_id) : '',
-    training.created_at ? dateTime.format(new Date(training.created_at)) : '', training.difficulty].filter(Boolean).join(' · ');
-  const card = entry(title, meta, status, reviewed(training));
+    training.created_at ? dateTime.format(new Date(training.created_at)) : '', training.difficulty,
+    training.game_status].filter(Boolean).join(' · ');
+  const status = review ? `Проверена · ${scoreLabel(review)}` : reviewStatus[trainingState(training)];
+  const card = entry(title, meta, status, Boolean(review));
   if (training.outcome) card.append(element('p', training.outcome, 'preserve'));
+  if (attempt?.return_comment) card.append(element('p', `Комментарий РОПа — ${attempt.return_comment}`, 'info'));
   const actions = element('div', undefined, 'actions');
-  actions.append(action('Открыть результат', () => openDetail(training.id)));
+  if (attempt?.state === 'registered') {
+    actions.append(action('Открыть промт', () => reopenPrompt(attempt)));
+  } else {
+    actions.append(action('Открыть результат', () => openDetail(training.id)));
+    if (!admin() && attempt?.state === 'returned') actions.append(action('Загрузить исправленный диалог', () => {
+      show('game', false);
+      $('submit-title').focus();
+    }));
+  }
   card.append(actions);
   return card;
 }
@@ -337,11 +336,11 @@ function listInto(id, items, render, emptyText) {
 
 function renderOverview() {
   const open = groupedTasks().filter(item => !item.done);
-  const reports = state.trainings.filter(training => state.reportIds.has(training.id));
+  const waiting = state.trainings.filter(training => ['pending','clarification'].includes(trainingState(training)));
   const stats = [
-    [admin() ? 'Продавцы' : 'Ваши тренировки', admin() ? sellers().length : state.trainings.length],
-    ['Разборы ChatGPT', reports.length],
-    [admin() ? 'Тренировок в истории' : 'Оценок с баллами', admin() ? state.trainings.length : state.trainings.filter(evaluationForStats).length],
+    ['Завершено тренировок', state.trainings.filter(isDoneGame).length],
+    ['Проверено РОПом', state.confirmedReviews.size],
+    ['Ожидают проверки', waiting.length],
     ['Задания и планы в работе', open.length]
   ];
   $('metrics').replaceChildren(...stats.map(([label, count]) => {
@@ -349,8 +348,8 @@ function renderOverview() {
     card.append(element('strong', count), element('span', label, 'muted'));
     return card;
   }));
-  $('overview-work-title').textContent = admin() ? 'Готовые разборы ChatGPT' : 'Ближайшие задания';
-  if (admin()) listInto('overview-work', reports.slice(0, 4), trainingCard, 'Разборы появятся, когда продавцы отправят результаты.');
+  $('overview-work-title').textContent = admin() ? 'Тренировки на проверку' : 'Ближайшие задания';
+  if (admin()) listInto('overview-work', waiting.slice(0, 4), trainingCard, 'Когда продавцы отправят диалоги, они появятся здесь.');
   else listInto('overview-work', open.slice(0, 4), taskCard, 'Активных заданий пока нет.');
   listInto('overview-history', state.trainings.slice(0, 4), trainingCard, 'Здесь появятся отправленные результаты.');
 }
@@ -358,9 +357,11 @@ function renderOverview() {
 function renderHistory() {
   const owner = $('history-seller').value;
   const status = $('history-status').value;
-  const selected = state.trainings.filter(training =>
-    (!owner || training.seller_id === owner)
-    && (!status || reviewed(training) === (status === 'reviewed')));
+  const registered = [...state.attempts.values()].filter(attempt => !attempt.source_revision)
+    .map(attempt => ({ ...attempt.parameters, id: attempt.id, seller_id: attempt.seller_id, created_at: attempt.created_at }));
+  const selected = [...state.trainings, ...registered].filter(training =>
+    (!owner || training.seller_id === owner) && (!status || trainingState(training) === status))
+    .sort((a,b) => b.created_at.localeCompare(a.created_at));
   $('history-count').textContent = `Всего ${selected.length}`;
   listInto('history-list', selected, trainingCard, 'Нет тренировок по выбранным фильтрам.');
 }
@@ -408,18 +409,27 @@ function renderAnalytics() {
   const members = sellers();
   const summary = members.map(person => {
     const trainings = state.trainings.filter(training => training.seller_id === person.id);
-    const scored = trainings.map(evaluationForStats).filter(Boolean);
+    const checked = trainings.map(evaluationForStats).filter(Boolean);
+    const scored = checked.filter(review => review.score != null);
+    const currentRubric = state.rubric?.id;
     const full = trainings.filter(training => training.direction === 'Полный цикл продажи')
-      .map(evaluationForStats).filter(review => Number(review?.max_score) === 100);
+      .map(evaluationForStats).filter(review => review?.rubric_id === currentRubric && Number(review?.max_score) === 100);
     const average = full.length ? full.reduce((total, review) => total + Number(review.score), 0) / full.length : null;
-    const recent = full.slice(0, 3).reverse().map(review => `${numeric.format(review.score)} (${review.source})`).join(' → ') || '—';
-    return { name: person.full_name, average, row: [person.full_name, trainings.length,
-      trainings.filter(training => state.reportIds.has(training.id)).length, scored.length,
-      full.length, average == null ? '—' : numeric.format(average), recent],
-      totals: competenceTotals(scored, state.rubricVersions) };
+    const series = new Map();
+    for (const training of trainings) {
+      const review = evaluationForStats(training);
+      if (review?.score == null) continue;
+      const key = `${training.direction} · ${review.rubric_id} · до ${numeric.format(review.max_score)}`;
+      const points = series.get(key) ?? [];
+      if (points.length < 5) series.set(key, [...points, review.score]);
+    }
+    const trend = [...series].map(([key, points]) => `${key}: ${points.reverse().map(point => numeric.format(point)).join(' → ')}`).join('\n');
+    return { name: person.full_name, average, row: [person.full_name, trainings.filter(isDoneGame).length,
+      checked.length, scored.length, average == null ? '—' : numeric.format(average), element('div', trend || '—', 'preserve')],
+      totals: competenceTotals(checked.filter(review => review.rubric_id === currentRubric), state.rubricVersions) };
   });
-  tableInto('team-stats', ['Продавец','Игры','Разборы ChatGPT','Оценок с баллами','Из них за полный цикл',
-    'Средний балл за полный цикл','Последние баллы за полный цикл'],
+  tableInto('team-stats', ['Продавец','Завершено','Проверено','Оценок с баллами',
+    'Средний балл за полный цикл','Динамика по режимам и шкалам'],
     [...summary].sort((a,b) => (b.average ?? -1) - (a.average ?? -1)).map(person => person.row));
   const matrix = [...stages, ...Object.keys(additionalSkills)].map(name => [name, ...summary.map(person => {
     const total = person.totals.get(name);
@@ -431,6 +441,15 @@ function renderAnalytics() {
     return cell;
   })]);
   tableInto('matrix', ['Навык', ...summary.map(person => person.name)], matrix);
+  const feedback = state.trainings.filter(training => evaluationForStats(training)).slice(0, 20);
+  listInto('analytics-feedback', feedback, training => {
+    const evaluation = evaluationForStats(training);
+    const card = entry(`${sellerName(training.seller_id)} · ${training.direction}`, dateTime.format(new Date(training.created_at)), 'Проверена', true);
+    for (const row of evaluation.errors ?? []) card.append(element('p', `${row.skill} — ${row.mistake}`, 'preserve'));
+    for (const row of evaluation.recommendations ?? []) card.append(element('p', `${row.skill} — ${row.recommended_action}`, 'preserve'));
+    card.append(action('Открыть разбор', () => openDetail(training.id)));
+    return card;
+  }, 'Подтверждённые разборы появятся здесь после проверки.');
 }
 
 function exportHistory() {
@@ -438,7 +457,7 @@ function exportHistory() {
   const rows = [['Дата (МСК)', 'Продавец', 'Модель', 'Направление', 'Сложность', 'Итог игры',
     'Балл', 'Максимум', 'Источник оценки', 'Повтор по тренировке']];
   for (const training of state.trainings) {
-    const evaluation = evaluationForStats(training) ?? state.legacyReviews.get(training.id);
+    const evaluation = evaluationForStats(training);
     const assignment = state.tasks.find(item => item.id === training.academy_task_id);
     const previous = state.trainings.find(item => item.id === assignment?.source_training_id);
     rows.push([training.created_at ? dateTime.format(new Date(training.created_at)) : '',
@@ -536,14 +555,11 @@ async function startKnowledgePractice(id, assignment = null) {
 
 async function generateGame() {
   const game = getGame();
-  if (directions[game.params.direction] && !scoringCriteria(state.rubric, game.params.direction).length) {
-    throw new Error('Не удалось загрузить конкурсный лист. Обновите данные и сформируйте промт ещё раз.');
-  }
+  const sessionVersion = state.sessionVersion;
   const id = crypto.randomUUID();
-  const rubricId = state.rubric?.id ?? null;
+  const surname = sellerName(game.sellerId).trim().split(/\s+/)[0];
   let context;
   if (game.knowledgeMaterialId) {
-    const sessionVersion = state.sessionVersion;
     const material = await knowledge.getPublished(game.knowledgeMaterialId);
     if (state.sessionVersion !== sessionVersion || JSON.stringify(getGame()) !== JSON.stringify(game)) return;
     if (!game.taskId && material.practice_direction !== game.params.direction) {
@@ -551,9 +567,29 @@ async function generateGame() {
     }
     context = { title: material.title, text: knowledgeText(material) };
   }
-  const prompt = buildPrompt({ ...game.params, seller_name: sellerName(game.sellerId) }, state.rubric, { id, ...game, rubricId }, context);
-  state.generated = { ...game, id, rubricId, prompt };
+  const attempt = { ...game, id, sellerName: surname };
+  const prompt = buildPrompt({ ...game.params, seller_name: surname }, attempt, context);
+  await reviewFlow.register(attempt, prompt);
+  if (state.sessionVersion !== sessionVersion || JSON.stringify(getGame()) !== JSON.stringify(game)) return;
+  state.attempts.set(id, {
+    id, seller_id: attempt.sellerId, parameters: attempt.params, source_revision: 0,
+    created_at: new Date().toISOString(), state: 'registered'
+  });
+  renderHistory();
+  state.generated = { ...attempt, prompt };
   $('prompt').value = state.generated.prompt;
+  $('prompt-tools').hidden = false;
+}
+
+async function reopenPrompt(attempt) {
+  const sessionVersion = state.sessionVersion;
+  const original = read(await db.from('academy_attempts').select('prompt').eq('id', attempt.id).single());
+  if (state.sessionVersion !== sessionVersion) return;
+  resetGame();
+  show('game');
+  for (const name of Object.keys(options)) field($('parameters'), name).value = String(attempt.parameters[name] ?? '');
+  if (admin()) $('game-seller').value = attempt.seller_id;
+  $('prompt').value = original.prompt;
   $('prompt-tools').hidden = false;
 }
 
@@ -561,91 +597,6 @@ function invalidateGame() {
   state.generated = null;
   $('prompt-tools').hidden = true;
   $('prompt').value = '';
-}
-
-async function submitResult() {
-  const generated = state.generated;
-  const current = getGame();
-  if (!generated || JSON.stringify(current) !== JSON.stringify({
-    params: generated.params, sellerId: generated.sellerId, taskId: generated.taskId, knowledgeMaterialId: generated.knowledgeMaterialId
-  })) throw new Error('Сначала сформируйте промт для этой тренировки.');
-  const fields = values($('result'));
-  const dialogue = fields.dialogue.trim();
-  if (dialogue.length < 12) throw new Error('Добавьте полный диалог с обеими ролями.');
-  const url = sharedChatUrl(fields.academy_shared_url);
-  if (fields.academy_shared_url.trim() && !url) throw new Error('Вставьте ссылку «Поделиться» на диалог ChatGPT или оставьте поле пустым.');
-  const report = prepareReviewReport(fields.academy_report);
-  if (!report.text) throw new Error('Вставьте разбор ChatGPT целиком.');
-  await saveResult(generated, dialogue, report, fields.outcome.trim(), url);
-}
-
-async function submitExcelResult() {
-  const sessionVersion = state.sessionVersion;
-  const fields = values($('excel-result'));
-  const { id, settings, dialogue, report } = await readResultWorkbooks(fields.dialogue_file, fields.review_file);
-  if (state.sessionVersion !== sessionVersion) return;
-  const { sellerId, taskId, params, rubricId, knowledgeMaterialId } = settings;
-  if (id === sampleWorkbooks.id && sellerId === sampleWorkbooks.sellerId && taskId === null) {
-    showSampleResult(params, dialogue, report);
-    return;
-  }
-  if (admin() ? !sellers().some(seller => seller.id === sellerId) : state.profile?.id !== sellerId) {
-    throw new Error('В файлах указан другой продавец. Войдите под его учётной записью или выберите его файлы.');
-  }
-  const rubric = state.rubricVersions.get(rubricId);
-  const generated = state.generated?.id === id ? state.generated : null;
-  if (generated && (generated.sellerId !== sellerId || generated.taskId !== taskId
-    || generated.knowledgeMaterialId !== knowledgeMaterialId || generated.rubricId !== rubricId
-    || JSON.stringify(generated.params) !== JSON.stringify(params))) {
-    throw new Error('Параметры в файлах отличаются от параметров упражнения. Попросите ChatGPT повторить экспорт Excel.');
-  }
-  const prompt = generated?.prompt ?? (knowledgeMaterialId ? null
-    : buildPrompt({ ...params, seller_name: sellerName(sellerId) }, rubric, { id, ...settings }));
-  await saveResult({ id, sellerId, taskId, params, prompt, knowledgeMaterialId }, dialogue, report);
-}
-
-function showSampleResult(params, dialogue, report) {
-  const content = $('detail-content');
-  const training = {
-    ...params, seller_name: 'Учебный продавец', dialogue,
-    academy_report: report.text, outcome: report.outcome
-  };
-  content.replaceChildren(element('p', 'Учебный пример. Результат открыт для просмотра и не добавлен в историю отдела.', 'info'));
-  addSource(content, training, false, false);
-  renderReview(content, JSON.parse(report.text), false, training, true);
-  $('detail-dialog').showModal();
-}
-
-async function saveResult(game, dialogue, report, outcome = '', url = null) {
-  const response = await db.from('trainings').insert({
-    ...game.params, seller_id: game.sellerId, prompt: game.prompt, dialogue,
-    outcome: outcome || report.outcome || null, academy_report: report.text,
-    academy_shared_url: url, academy_task_id: game.taskId, academy_request_id: game.id,
-    ...(game.knowledgeMaterialId ? { knowledge_material_id: game.knowledgeMaterialId } : {})
-  });
-  let alreadySaved = false;
-  if (response.error?.code === '23505') {
-    alreadySaved = Boolean(read(await db.from('trainings').select('id')
-      .eq('seller_id', game.sellerId).eq('academy_request_id', game.id).maybeSingle()));
-    if (!alreadySaved) throw new Error(game.taskId
-      ? 'По этой тренировке уже отправлен результат. Откройте историю.'
-      : 'Не удалось подтвердить сохранение. Проверьте историю тренировок.');
-  } else {
-    read(response);
-  }
-  $('result').reset();
-  $('excel-result').reset();
-  resetGame();
-  show('history');
-  try {
-    await refresh();
-    notice(alreadySaved ? 'Эта тренировка уже есть в истории.'
-      : report.structured
-      ? 'Диалог и разбор сохранены. Результат доступен РОПу.'
-      : 'Диалог и текстовый разбор сохранены. Для подсчёта баллов нужен итоговый блок отчёта из ChatGPT.');
-  } catch {
-    notice('Результат сохранён. Историю можно обновить кнопкой «Обновить данные».');
-  }
 }
 
 function addTurnLinks(parent, content) {
@@ -697,7 +648,7 @@ function externalLink(label, url) {
 async function trainingResult(id) {
   const summary = state.trainings.find(training => training.id === id);
   if (!summary) throw new Error('Тренировка недоступна. Обновите историю.');
-  const result = await db.from('trainings').select('dialogue,prompt,academy_report,academy_shared_url').eq('id', id).single();
+  const result = await db.from('trainings').select('dialogue,prompt,academy_shared_url').eq('id', id).single();
   return { ...summary, ...read(result) };
 }
 
@@ -793,7 +744,8 @@ function addTrainingProgress(parent, training) {
   if (earlier) {
     const prior = evaluationForStats(earlier);
     const current = evaluationForStats(training);
-    const comparison = compareStages(prior, current);
+    const comparison = earlier.direction === training.direction && prior?.rubric_id === current?.rubric_id
+      && prior?.checklist_version === current?.checklist_version ? compareStages(prior, current) : [];
     const heading = task?.source_training_id ? 'Повторная проверка' : 'Динамика к предыдущей сопоставимой игре';
     const description = comparison.map(stage =>
       `${stage.stage} — ${numeric.format(stage.previous)}% → ${numeric.format(stage.current)}%`);
@@ -809,230 +761,60 @@ function addTrainingProgress(parent, training) {
 }
 
 async function openDetail(id) {
-  const version = state.sessionVersion;
-  const [training, current, previous, chatgpt] = await Promise.all([
-    trainingResult(id),
-    db.from('academy_evaluations').select('*').eq('training_id', id).maybeSingle(),
-    db.from('reviews').select('*').eq('training_id', id).eq('confirmed', true).maybeSingle(),
-    db.from('academy_chatgpt_evaluations').select('*').eq('training_id', id).maybeSingle()
-  ]);
-  if (version !== state.sessionVersion) return;
+  const sessionVersion = state.sessionVersion;
+  const training = await trainingResult(id);
+  const attempt = state.attempts.get(id);
   const content = $('detail-content');
-  content.replaceChildren();
-  const report = read(chatgpt);
-  addSource(content, training, false, !report);
-  const review = read(current);
-  const legacy = read(previous);
-  if (report) renderReview(content, report, false, training, true);
-  if (review || legacy) renderReview(content, review ?? legacy, !review, training);
-  if (!report && !review && !legacy && !training.academy_report) {
-    content.append(element('p', 'К этой тренировке разбор пока не приложен.', 'empty'));
+  if (attempt) {
+    const [dialogue, review] = await Promise.all([
+      reviewFlow.getSource(attempt),
+      attempt.current_review_id ? db.from('academy_review_revisions').select('*')
+        .eq('id',attempt.current_review_id).maybeSingle().then(read) : null
+    ]);
+    if (sessionVersion !== state.sessionVersion) return;
+    content.replaceChildren(element('p', `${sellerName(training.seller_id)} · ${summarize(training)} · ${reviewStatus[attempt.state]}`, 'muted'));
+    reviewFlow.renderDialogue(content, dialogue);
+    if (attempt.return_comment) labeledText(content, 'Комментарий РОПа', attempt.return_comment);
+    if (review) reviewFlow.renderGrade(content, review, training);
+    if (admin()) content.append(action('Открыть проверку', async () => {
+      $('detail-dialog').close();
+      await reviewFlow.open(id);
+    }));
+  } else {
+    await renderArchive(content, training, sessionVersion);
+    if (sessionVersion !== state.sessionVersion) return;
   }
   addTrainingProgress(content, training);
   if (admin()) {
-    const actions = element('div', undefined, 'actions');
-    actions.append(action(review ? 'Редактировать комментарий РОПа' : 'Добавить комментарий РОПа', async () => {
-      await openReview(id);
-      $('detail-dialog').close();
-    }));
-    const source = review ?? report;
-    if (source) {
-      actions.append(action('Поставить задание', () => openTask({ training, review: source, kind: 'task' })));
-      actions.append(action('Составить план', () => openTask({ training, review: source, kind: 'plan' })));
-    }
-    actions.append(action('Назначить повторную игру', () => {
+    content.append(action('Назначить повторную игру', () => {
       const params = Object.fromEntries(Object.keys(options).map(name => {
         const value = training[name];
         return [name, options[name].includes(String(value ?? '')) ? value : defaults[name]];
       }));
-      openTask({ training, game: { params, sellerId: training.seller_id }, review: source });
+      $('detail-dialog').close();
+      openTask({ training, game: { params, sellerId: training.seller_id } });
     }));
-    content.append(actions);
   }
   if (!$('detail-dialog').open) $('detail-dialog').showModal();
 }
 
-function scoreOptionText(criterion) {
-  return `100% — ${criterion.full}\n50% — ${criterion.partial}\n0% — ${criterion.missing}`;
+async function renderArchive(content, training, sessionVersion) {
+  const notes = admin() ? await Promise.all([
+    db.from('academy_evaluations').select('*').eq('training_id', training.id).maybeSingle().then(read),
+    db.from('reviews').select('*').eq('training_id', training.id).eq('confirmed', true).maybeSingle().then(read),
+    db.from('academy_chatgpt_evaluations').select('*').eq('training_id', training.id).maybeSingle().then(read),
+    db.rpc('academy_legacy_report', { p_id: training.id }).then(read)
+  ]) : [];
+  if (sessionVersion !== state.sessionVersion) return;
+  const [manager, legacy, model, text] = notes;
+  content.replaceChildren(element('p', 'Архивная тренировка', 'info'));
+  addSource(content, { ...training, academy_report: text }, false, !model);
+  if (model) renderReview(content, model, false, { ...training, academy_report: text }, true);
+  if (manager) renderReview(content, manager, false, training);
+  if (legacy) renderReview(content, legacy, true, training);
 }
 
-function createMarkField(criterion, mark) {
-  const row = element('div', undefined, 'scorerow');
-  row.dataset.criterion = criterion.id;
-  row.append(element('h3', `№ ${criterion.id} · ${criterion.title}`));
-  row.append(element('p', `Максимум — ${numeric.format(criterion.max)}`, 'muted'));
-  disclosure(row, 'Как оценить', scoreOptionText(criterion));
-  const grid = element('div', undefined, 'form-grid');
-  const label = element('label', `Оценка критерия ${criterion.id}`);
-  const select = element('select');
-  replaceOptions(select, [['', 'Выберите оценку'], ['0','0%'], ['50','50%'], ['100','100%']], String(mark?.percent ?? ''));
-  label.append(select);
-  const evidence = element('label', `Факт по критерию ${criterion.id}`);
-  const text = element('textarea');
-  text.rows = 2;
-  text.maxLength = 1200;
-  text.value = mark?.evidence ?? '';
-  text.placeholder = 'Цитата или наблюдаемое действие';
-  evidence.append(text);
-  grid.append(label, evidence);
-  row.append(grid);
-  return row;
-}
-
-function createPenaltyField(penalty, evidence) {
-  const row = element('div', undefined, 'scorerow');
-  row.dataset.penalty = penalty.id;
-  const label = element('label', undefined, 'penalty');
-  const checkbox = element('input');
-  checkbox.type = 'checkbox';
-  checkbox.checked = Boolean(evidence);
-  label.append(checkbox, element('span', `${penalty.points} · ${penalty.title}`));
-  const fact = element('label', `Факт по штрафу ${penalty.id}`);
-  const text = element('textarea');
-  text.rows = 2;
-  text.maxLength = 1200;
-  text.value = evidence ?? '';
-  fact.append(text);
-  fact.hidden = !checkbox.checked;
-  checkbox.addEventListener('change', () => { fact.hidden = !checkbox.checked; });
-  row.append(label, fact);
-  return row;
-}
-
-function renderScoreControls(training, review, rubric) {
-  const panel = $('review-scoring');
-  panel.replaceChildren();
-  const criteria = training.dialogue?.trim() ? scoringCriteria(rubric, training.direction) : [];
-  const penalties = criteria.length ? scoringPenalties(rubric, training.direction) : [];
-  $('review-mode').options[1].disabled = !criteria.length;
-  if (!criteria.length) {
-    $('review-mode').value = 'notes';
-    return;
-  }
-  const maxima = criteria.reduce((sum, field) => sum + field.max, 0);
-  panel.append(element('p', `${rubric.title} · ${criteria.length} критериев · максимум ${maxima}`, 'info'));
-  const groups = new Map();
-  for (const criterion of criteria) {
-    if (!groups.has(criterion.stage)) {
-      const group = element('details');
-      group.append(element('summary', criterion.stage));
-      groups.set(criterion.stage, group);
-      panel.append(group);
-    }
-    groups.get(criterion.stage).append(createMarkField(criterion, review?.criterion_marks?.[criterion.id]));
-  }
-  if (groups.size === 1) groups.values().next().value.open = true;
-  if (penalties.length) {
-    const group = element('details');
-    group.append(element('summary', 'Критические штрафы'));
-    group.append(element('p', 'Один наблюдаемый факт — один штраф.', 'muted'));
-    for (const penalty of penalties) group.append(createPenaltyField(penalty, review?.penalty_marks?.[penalty.id]));
-    panel.append(group);
-  }
-  const preview = element('output', '', 'info');
-  preview.id = 'score-preview';
-  panel.append(preview);
-  const updatePreview = () => {
-    let count = 0;
-    let base = 0;
-    for (const row of panel.querySelectorAll('[data-criterion]')) {
-      const id = row.dataset.criterion;
-      const chosen = row.querySelector('select').value;
-      if (!chosen) continue;
-      const criterion = criteria.find(item => item.id === id);
-      count++;
-      base += criterion.max * Number(chosen) / 100;
-    }
-    const selected = [...panel.querySelectorAll('[data-penalty]')]
-      .filter(row => row.querySelector('input').checked).map(row => row.dataset.penalty);
-    const deduction = penalties.filter(item => selected.includes(item.id)).reduce((sum, item) => sum + item.points, 0);
-    preview.textContent = `Отмечено ${count} из ${criteria.length} · предварительно ${numeric.format(Math.max(0, base + deduction))} / ${maxima}`;
-  };
-  panel.onchange = updatePreview;
-  updatePreview();
-}
-
-async function openReview(id) {
-  if (!admin()) return;
-  const version = state.sessionVersion;
-  const [training, response] = await Promise.all([trainingResult(id),
-    db.from('academy_evaluations').select('*').eq('training_id', id).maybeSingle()]);
-  if (version !== state.sessionVersion) return;
-  const existing = read(response);
-  const rubric = state.rubricVersions.get(existing?.rubric_id) ?? state.rubric;
-  state.review = { training, existing, rubric };
-  const form = $('review-form');
-  form.reset();
-  for (const name of ['strengths','mistakes','recommendations','manager_actions']) {
-    field(form, name).value = existing?.[name] ?? '';
-  }
-  const context = $('review-context');
-  context.replaceChildren();
-  addSource(context, training, true, !state.chatgptEvaluations.has(id));
-  $('review-mode').value = existing?.rubric_id ? 'score' : 'notes';
-  renderScoreControls(training, existing, rubric);
-  $('review-scoring').hidden = $('review-mode').value !== 'score';
-  notice('', 'ok', $('review-error'));
-  if (!$('review-dialog').open) $('review-dialog').showModal();
-}
-
-function getReviewMarks() {
-  const criterionMarks = {};
-  const penaltyMarks = {};
-  const seen = new Set();
-  for (const row of $('review-scoring').querySelectorAll('[data-criterion]')) {
-    const select = row.querySelector('select');
-    const text = row.querySelector('textarea');
-    const evidence = text.value.trim();
-    if (!select.value || !evidence) {
-      row.closest('details').open = true;
-      (select.value ? text : select).focus();
-      throw new Error(`Укажите оценку и факт по критерию № ${row.dataset.criterion}.`);
-    }
-    criterionMarks[row.dataset.criterion] = { percent: Number(select.value), evidence };
-  }
-  for (const row of $('review-scoring').querySelectorAll('[data-penalty]')) {
-    if (!row.querySelector('input').checked) continue;
-    const field = row.querySelector('textarea');
-    const evidence = field.value.trim();
-    const normalized = evidence.replace(/\s+/g,' ').toLowerCase();
-    if (!evidence || seen.has(normalized)) {
-      row.closest('details').open = true;
-      field.focus();
-      throw new Error(evidence ? 'Один факт может использоваться только для одного штрафа.' : 'Укажите факт для выбранного штрафа.');
-    }
-    seen.add(normalized);
-    penaltyMarks[row.dataset.penalty] = evidence;
-  }
-  return { criterion_marks: criterionMarks, penalty_marks: penaltyMarks };
-}
-
-async function saveReview() {
-  if (!admin() || !state.review) return;
-  const { training, existing, rubric } = state.review;
-  const review = Object.fromEntries(Object.entries(values($('review-form'))).map(([key, value]) => [key, value.trim()]));
-  if (!review.recommendations || !review.manager_actions) throw new Error('Укажите конкретные действия продавца и РОПа.');
-  Object.assign(review, $('review-mode').value === 'score'
-    ? { rubric_id: rubric.id, ...getReviewMarks() }
-    : { rubric_id: null, criterion_marks: {}, penalty_marks: {} });
-  if (existing) {
-    const saved = read(await db.from('academy_evaluations').update(review)
-      .eq('training_id', training.id).eq('updated_at', existing.updated_at)
-      .select('training_id').maybeSingle());
-    if (!saved) throw new Error('Разбор изменился. Откройте его заново, чтобы увидеть последнюю версию.');
-  } else {
-    read(await db.from('academy_evaluations').insert({ ...review, training_id: training.id }));
-  }
-  $('review-dialog').close();
-  try {
-    await refresh();
-    notice('Разбор сохранён.');
-  } catch {
-    notice('Разбор сохранён. Историю можно обновить кнопкой «Обновить данные».');
-  }
-}
-
-function openTask({ game, training, review, kind = 'task', suggestPlan = false } = {}) {
+function openTask({ game, training, review, suggestion, kind = 'task', suggestPlan = false } = {}) {
   if (!admin()) return;
   if (!sellers().length) throw new Error('Нет доступных продавцов.');
   const form = $('task-form');
@@ -1064,6 +846,11 @@ function openTask({ game, training, review, kind = 'task', suggestPlan = false }
       }
     }
   }
+  if (suggestion) {
+    field(form,'title').value = suggestion.skill.slice(0,180);
+    field(form,'description').value = suggestion.task;
+    field(form,'success_criteria').value = suggestion.success_criteria.slice(0,4000);
+  }
   if (suggestPlan) {
     type.disabled = true;
     applyPlanDraft();
@@ -1076,8 +863,14 @@ function applyPlanDraft() {
   const owner = $('task-owner').value;
   const form = $('task-form');
   const reviews = state.trainings.filter(training => training.seller_id === owner)
-    .map(evaluationForStats).filter(Boolean);
-  const plan = planDraft(reviews, state.rubricVersions);
+    .map(evaluationForStats).filter(review => review?.rubric_id === state.rubric?.id);
+  const suggested = reviews.flatMap(review => review.recommendations ?? []);
+  const recentAction = suggested[0];
+  const plan = planDraft(reviews, state.rubricVersions) ?? (recentAction ? {
+    title: `План · ${recentAction.skill}`,
+    description: `${recentAction.situation}\n${recentAction.recommended_action}\n${recentAction.example_phrase}`,
+    success: recentAction.purpose
+  } : null);
   field(form, 'title').value = plan?.title ?? 'Стартовая диагностика';
   field(form, 'description').value = plan?.description ?? 'Провести одну игру полного цикла и выбрать приоритет после разбора.';
   field(form, 'success_criteria').value = plan?.success ?? 'Отправить полный диалог и разбор в Академию.';
@@ -1131,6 +924,18 @@ replaceOptions(field($('kb-material-form'), 'practice_direction'), options.direc
 const knowledge = createKnowledge({
   db, admin, sellers, defaults, read, pageRows, element, action, run, notice, show, refresh, practice: startKnowledgePractice
 });
+replaceOptions($('queue-direction'), [['','Все направления'], ...options.direction.map(direction => [direction,direction])]);
+const reviewFlow = createReview({
+  db, admin, profile: () => state.profile, read, run, action, element, notice, show, refresh, entry,
+  labelText: labeledText, addTurnLinks, dateTime, numeric, rubricFor: id => state.rubricVersions.get(id),
+  createTask: (training, suggestion) => {
+    $('detail-dialog').close();
+    openTask({ training, suggestion });
+  }
+});
+for (const name of ['seller','direction','from','to','status']) {
+  $('queue-' + name).addEventListener('change', () => reviewFlow.renderQueue(state.trainings, state.attempts));
+}
 $('nav').addEventListener('click', event => {
   const button = event.target.closest('button[data-view]');
   const view = button?.dataset.view;
@@ -1143,9 +948,7 @@ $('quick-game').addEventListener('click', event => run(event, () => {
 }, $('quick-game')));
 $('quick-result').addEventListener('click', () => {
   if (admin()) {
-    $('history-status').value = 'reviewed';
-    renderHistory();
-    show('history');
+    show('review-queue');
   } else {
     show('game', false);
     $('submit-title').focus();
@@ -1157,9 +960,6 @@ $('export-history').addEventListener('click', event => run(event, exportHistory,
 for (const id of ['history-seller','history-status']) $(id).addEventListener('change', renderHistory);
 for (const id of ['task-seller','task-status']) $(id).addEventListener('change', renderTasks);
 document.querySelectorAll('.close-dialog').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
-$('review-mode').addEventListener('change', () => {
-  $('review-scoring').hidden = $('review-mode').value !== 'score';
-});
 $('auth').addEventListener('submit', event => run(event, async () => {
   if (!db) throw new Error('Не удалось подключиться к академии. Обновите страницу.');
   const credentials = values($('auth'));
@@ -1187,9 +987,6 @@ $('copy').addEventListener('click', event => run(event, async () => {
     notice('Промт выделен. Скопируйте его с клавиатуры.');
   }
 }, $('copy')));
-$('result').addEventListener('submit', event => run(event, submitResult));
-$('excel-result').addEventListener('submit', event => run(event, submitExcelResult));
-$('review-form').addEventListener('submit', event => run(event, saveReview, event.submitter, $('review-error')));
 $('task-form').addEventListener('input', () => { if (state.taskDraft) state.taskDraft.requestId = null; });
 $('task-form').addEventListener('submit', event => run(event, saveTask, event.submitter, $('task-error')));
 
