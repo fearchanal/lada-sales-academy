@@ -171,8 +171,48 @@ td .muted { white-space: nowrap; }
 .call-blocks details > div { margin-top:.3rem; }
 .call-criterion, #calls-action-edit { margin:0; padding:.75rem; border:1px solid var(--line); border-radius:.5rem; min-width:0; }
 .call-count { display:inline-block; margin-inline-start:.35rem; }
+
+#calls-detail:has(.call-article) { width:min(920px,calc(100% - 24px)); }
+.call-report-modal-label { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap; }
+#calls-detail:has(.call-report-modal-label) > .dialog-body > .panel-head { justify-content:flex-end; }
+.call-report-layout { min-width:0; }
+.call-report-tools { gap:.45rem; padding-bottom:1rem; margin-bottom:1rem; border-bottom:1px solid var(--line); }
+.call-report-tools button { min-height:38px; font-size:.83rem; font-weight:600; }
+.call-report-phone { margin-left:auto; font-variant-numeric:tabular-nums; }
+.call-article { font-size:1rem; line-height:1.72; max-width:76ch; margin:0 auto; overflow-wrap:anywhere; min-width:0; }
+.call-article > * + * { margin-top:1rem; }
+.call-article h1,.call-article h2,.call-article h3,.call-article h4,.call-article h5,.call-article h6 { margin-bottom:.6em; line-height:1.36; letter-spacing:-.02em; font-weight:700; }
+.call-article h1 { font-size:clamp(1.55rem,3.2vw,2.05rem); }
+.call-article h1 + p { color:var(--muted); font-size:.95rem; margin-top:.4rem; }
+.call-article h2 { font-size:1.42rem; margin-top:2rem; }
+.call-article h3 { font-size:1.13rem; margin-top:1.45rem; }
+.call-article h4,.call-article h5,.call-article h6 { font-size:1rem; }
+.call-article p { white-space:normal; }
+.call-article ul,.call-article ol { padding-inline-start:1.55rem; margin-bottom:0; }
+.call-article li + li { margin-top:.45rem; }
+.call-article li > p + p,.call-article li > ul,.call-article li > ol { margin-top:.45rem; }
+.call-article blockquote { margin-inline:0; margin-bottom:0; padding:.15rem 0 .15rem 1rem; border-inline-start:3px solid var(--accent); color:#d8dee3; }
+.call-article blockquote > * + * { margin-top:.55rem; }
+.call-article hr { border:0; border-top:1px solid var(--line); margin-block:1.75rem; }
+.call-report-table { overflow-x:auto; max-width:100%; }
+.call-report-table table { font-size:.96rem; line-height:1.5; table-layout:auto; }
+.call-report-table th,.call-report-table td { padding:.65rem .55rem; overflow-wrap:anywhere; white-space:normal; }
+.call-report-table th:first-child,.call-report-table td:first-child { min-width:7rem; }
+.call-report-table .align-center { text-align:center; }
+.call-report-table .align-right { text-align:right; }
+.call-report-table .align-left { text-align:left; }
+.call-article pre,.call-article code { font-family:ui-monospace,monospace; font-size:.91em; }
+.call-article pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.call-article code { background:var(--elevated); border-radius:.25rem; padding:.15em .25em; }
 @media (max-width: 550px) {
   .call-tabs { margin-inline:-.25rem; padding:.2rem .25rem .4rem; }
   .call-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .call-filters select, .call-filters input { padding-inline:.45rem; }
+  .call-article { font-size:.96rem; line-height:1.65; }
+  .call-article h2 { font-size:1.21rem; }
+  .call-article h3 { font-size:1.06rem; }
+  .call-report-table th,.call-report-table td { padding:.55rem .35rem; font-size:.88rem; }
+  .call-report-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .call-report-tools button { font-size:.77rem; padding:.3rem .48rem; min-width:0; min-height:42px; }
+  .call-report-phone { margin-left:0; text-align:center; }
 }

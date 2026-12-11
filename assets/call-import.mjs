@@ -1,5 +1,5 @@
-import { sheetsFrom, fields, records, points, analysisCell } from './excel.mjs?v=call-phone';
-import { callSchema, callKeys, diagnosticsValues, normalizePhone, redactContact } from './call-protocol.mjs?v=call-phone';
+import { sheetsFrom, fields, records, points, analysisCell } from './excel.mjs?v=call-article';
+import { callSchema, callKeys, diagnosticsValues, normalizePhone, redactContact, reportVersion, reportChunkLimit, reportLimit } from './call-protocol.mjs?v=call-article';
 
 const invalid = message => { throw new Error(message); };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -18,14 +18,23 @@ function callDate(value) {
 }
 
 export async function readCallAnalysis(file) {
-  const sheets = await sheetsFrom(file, callSchema, 3001);
+  const sheets = await sheetsFrom(file, callSchema, 3001, ['Полный анализ']);
   const parameters = fields(sheets[0],callKeys.parameters,'Параметры',['call_date','customer_phone']);
   const phone = normalizePhone(parameters.customer_phone);
   if (!phone) invalid('В «Параметрах» укажите российский номер клиента в строке customer_phone.');
   const redact = text => redactContact(text,phone);
   const output = {};
   for (const [index,[sheet,headers,key]] of callSchema.entries()) {
-    if (callKeys[key]) {
+    if (key==='full_analysis') {
+      if (!sheets[index]) continue;
+      const rows=[...sheets[index]].filter(([n,row])=>n>=2&&row[0]!=='').sort(([a],[b])=>a-b);
+      if (!rows.length||rows.some(([n,[part]],i)=>n!==i+2 || !part.length || part.length>reportChunkLimit))
+        invalid('Запишите полный Markdown на листе «Полный анализ» подряд по ячейкам A2, A3 и далее (до 30 000 символов на ячейку).');
+      const report=rows.map(([,row])=>row[0]).join('');
+      if (!report.trim()||report.length>reportLimit) invalid('Полный анализ пуст или превышает допустимый объём. Текст не был обрезан.');
+      if (redact(report)!==report) invalid('В полном анализе обнаружены телефон или email. Обезличьте статью в ChatGPT и повторите выгрузку.');
+      output.full_analysis=report;
+    } else if (callKeys[key]) {
       const row = key==='parameters' ? parameters : fields(sheets[index],callKeys[key],sheet);
       output[key] = Object.fromEntries(Object.entries(row).map(([name,value]) => [
         name, ['score','max_score'].includes(name) ? points(value) : name==='customer_phone' ? phone :
@@ -45,7 +54,8 @@ export async function readCallAnalysis(file) {
     }
   }
   const p = output.parameters;
-  if (!['1.0','1.1'].includes(p.schema_version) || !['ready','requires_clarification'].includes(p.analysis_status)) invalid('Проверьте версию формата и статус анализа.');
+  if (!['1.0','1.1',reportVersion].includes(p.schema_version) || !['ready','requires_clarification'].includes(p.analysis_status)) invalid('Проверьте версию формата и статус анализа.');
+  if (p.schema_version===reportVersion && !output.full_analysis) invalid('Для формата 1.2 нужен лист «Полный анализ» с Markdown-отчётом.');
   p.call_id ||= crypto.randomUUID();
   if (redact(p.call_id)!==p.call_id) invalid('Укажите call_id без номера телефона или email.');
   if (!uuid.test(p.seller_id) || !p.seller_name) invalid('Сверьте продавца. Фамилия и seller_id должны быть указаны явно.');
@@ -64,6 +74,7 @@ export async function readCallAnalysis(file) {
       if(row.quote && !row.turn_ids.some(id=>output.turns[id-1].text.includes(row.quote))) invalid('Цитата не совпадает с дословной репликой.');
     }
   }
-  if(JSON.stringify(output).length>500000) invalid('Файл анализа слишком большой. Проверьте, что он содержит только один звонок.');
+  const {full_analysis,...structured}=output;
+  if(JSON.stringify(structured).length>500000) invalid('Файл анализа слишком большой. Проверьте, что он содержит только один звонок.');
   return output;
 }

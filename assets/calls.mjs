@@ -1,6 +1,8 @@
-import { readCallAnalysis } from './call-import.mjs?v=call-phone';
-import { actionLabels, buildCallPrompt, normalizePhone, redactContact, warmth } from './call-protocol.mjs?v=call-phone';
+import { readCallAnalysis } from './call-import.mjs?v=call-article';
+import { actionLabels, buildCallPrompt, normalizePhone, redactContact, warmth } from './call-protocol.mjs?v=call-article';
 import { actionStatus, callStatistics, errorMatrix } from './call-metrics.mjs?v=call-phone';
+
+import { renderCallMarkdown } from './call-markdown.mjs?v=call-article';
 
 const $ = id=>document.getElementById(id);
 const formValues = form=>Object.fromEntries(new FormData(form));
@@ -112,7 +114,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     tab='list';
     calls=[];actions=[];rubrics=[];importRows=[];selectedAction=outcomeCall=null;
     for(const id of ['calls-filters','calls-import-form','calls-action-form','calls-rubric-form','calls-outcome-form']) $(id).reset();
-    for(const id of ['calls-content','calls-detail-content','calls-import-results','calls-rubric-list','calls-rubric-criteria']) $(id).replaceChildren();
+    for(const id of ['calls-content','calls-detail-content','calls-extra-content','calls-import-results','calls-rubric-list','calls-rubric-criteria']) $(id).replaceChildren();
     $('calls-prompt-text').value='';
     for(const id of ['calls-import-error','calls-action-error','calls-detail-error','calls-outcome-error','calls-rubric-error']) notice('','ok',$(id));
   }
@@ -401,22 +403,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     return out;
   }
 
-  function renderCall(target, record, isPreview=false) {
-    const {payload}=record;
-    const {parameters:p,overall:o,diagnostics:d}=payload;
-    const view=element('div',undefined,'call-blocks');
-    view.append(grid({'Продавец':record.seller_name??sellerName(record.seller_id??p.seller_id),
-      'Номер звонка':p.call_id,'Телефон клиента':record.customer_phone,'Клиент или CRM':p.customer_id,'Дата звонка':callDate(record),
-      'Анализ загружен':record.created_at ? formatDate(record.created_at) : 'Ожидает сохранения',
-      'Направление':p.call_type,'Модель':p.car_model,'Оценка':scoreText(record),
-      'Чек-лист':p.checklist_id?[p.checklist_id,p.checklist_version].join(' · '):'Качественный разбор'}));
-    if(p.analysis_status==='requires_clarification') view.append(element('p','Для подтверждения нужно уточнить исходные данные.','info'));
-    const key=customerKey(record);
-    if(!isPreview&&key) {
-      const history=calls.filter(row=>customerKey(row)===key);
-      group(view,`История клиента · звонков: ${history.length}`,clientHistory(history,record.id));
-    }
-    group(view,'Краткое резюме',element('p',bare(o.summary),'preserve'),true);
+  function renderTurns(payload) {
     const turns=element('div',undefined,'turn-list');
     for(const turn of payload.turns) {
       const row=element('article',undefined,'turn');
@@ -426,32 +413,18 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
       row.append(element('strong',[`№${turn.turn_id}`,role,turn.timecode].filter(Boolean).join(' · ')),element('p',turn.text,'preserve'));
       turns.append(row);
     }
-    group(view,`Диалог · ${payload.turns.length} реплик`,turns);
-    group(view,'Потребности и ситуация клиента',grid(Object.fromEntries(Object.entries(concern).map(([key,title])=>[title,o[key]]))));
-    group(view,'Внутренний чек-лист',renderRows(payload.checklist,{criterion:'Критерий',status:'Статус',score:'Баллы',max_score:'Максимум',quote:'Цитата',justification:'Обоснование'}));
-    group(view,'Соблюдение регламентов',renderRows(payload.regulations,{rule:'Правило',source:'Источник',status:'Статус',quote:'Цитата',justification:'Обоснование'}));
-    group(view,'Диагностика переговоров',grid({'Интерес продавца':d.seller_interest,'Основание оценки':d.seller_interest_reason,
-      'Теплота в начале':d.customer_warmth_start,'Теплота в конце':d.customer_warmth_end,'Изменение теплоты':d.customer_warmth_change,
-      'Причина изменения':d.customer_warmth_reason,'Кто управляет диалогом':d.dialogue_control,'Основание':d.dialogue_control_reason,
-      'Потеря инициативы':d.initiative_loss,'Качество приглашения':d.invitation_quality,'Приглашение и визит':d.appointment_status,
-      'Следующий контакт':d.next_contact_status}),true);
-    group(view,'Фактические договорённости',renderRows(payload.agreements,{
-      agreement:'Договорённость',responsible:'Ответственный',agreed_date:'Дата',agreed_time:'Время',status:'Статус',quote:'Цитата'}),true);
-    group(view,'Сильные стороны и вывод',grid({'Сильные стороны':o.strengths,'Вывод':o.conclusion}));
-    group(view,'Ошибки и упущенные возможности',renderRows(payload.errors,{
-      skill:'Навык',quote:'Цитата',mistake:'Ошибка',consequence:'Последствие',correct_action:'Как исправить',priority:'Приоритет'}));
-    group(view,'Индивидуальная причина визита',renderRows(payload.visit,{
-      customer_need:'Потребность',visit_reason:'Причина визита',dealer_advantage:'Преимущество дилера',urgency_reason:'Зачем ехать сейчас',
-      example_phrase:'Пример фразы',expected_result:'Ожидаемый результат'}));
-    if(admin()) group(view,'Рекомендации ИИ по клиенту',renderRows(payload.actions,{
-      action:'Предложено ИИ',reason:'Причина',priority:'Приоритет',suggested_deadline:'Рекомендуемый срок',
-      example_phrase:'Фраза',expected_result:'Ожидаемый результат'}));
+    return turns;
+  }
+
+  function renderOperations(view,record,isPreview=false) {
+    const {payload}=record;
     const next=renderRows(payload.next_call,{skill:'Навык',correction:'Что исправить',example_phrase:'Следующая фраза',success_criteria:'Критерий выполнения'});
     if(admin()&&!isPreview&&record.status==='published') {
       [...next.querySelectorAll('article')].forEach((item,index)=>{
         const lesson=payload.next_call[index];
         item.append(action('Подготовить задание продавцу',()=>{
-          $('calls-detail').close();
+          if($('calls-extra').open) $('calls-extra').close();
+          if($('calls-detail').open) $('calls-detail').close();
           openTask({sellerId:record.seller_id,suggestion:{skill:lesson.skill,task:lesson.correction,success_criteria:lesson.success_criteria}});
         }));
       });
@@ -482,10 +455,99 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
       if(admin()) assigned.append(action('Добавить действие по клиенту',()=>openAction(null,{call_id:record.id,kind:'client'})));
       group(view,'Действия по клиенту и обучению',assigned,true);
     }
+  }
+
+  function openExtra(record, kind, isPreview) {
+    const {payload}=record;
+    const dialog=$('calls-extra');
+    const target=$('calls-extra-content');
+    target.replaceChildren();
+    const view=element('div',undefined,'call-blocks');
+    const titles={turns:'Полная расшифровка',checklist:'Чек-лист и регламенты',operations:'Действия и история клиента'};
+    $('calls-extra-title').textContent=titles[kind];
+    if(kind==='turns') {
+      group(view,`Диалог · ${payload.turns.length} реплик`,renderTurns(payload),true);
+    } else if(kind==='checklist') {
+      group(view,'Внутренний чек-лист',renderRows(payload.checklist,{criterion:'Критерий',status:'Статус',score:'Баллы',max_score:'Максимум',quote:'Цитата',justification:'Обоснование'}),true);
+      group(view,'Соблюдение регламентов',renderRows(payload.regulations,{rule:'Правило',source:'Источник',status:'Статус',quote:'Цитата',justification:'Обоснование'}),true);
+      group(view,`Диалог · ${payload.turns.length} реплик`,renderTurns(payload));
+    } else {
+      view.append(grid({'Телефон клиента':record.customer_phone,'Клиент или CRM':payload.parameters.customer_id,
+        'Дата звонка':callDate(record),'Анализ загружен':record.created_at?formatDate(record.created_at):'Ожидает сохранения',
+        'Официальный балл':scoreText(record)}));
+      const key=customerKey(record);
+      if(!isPreview&&key) {
+        const history=calls.filter(row=>customerKey(row)===key);
+        group(view,`История клиента · звонков: ${history.length}`,clientHistory(history,record.id));
+      }
+      group(view,'Фактические договорённости',renderRows(payload.agreements,{
+        agreement:'Договорённость',responsible:'Ответственный',agreed_date:'Дата',agreed_time:'Время',status:'Статус',quote:'Цитата'}));
+      group(view,'Расшифровка для проверки цитат',renderTurns(payload));
+      renderOperations(view,record,isPreview);
+    }
+    target.append(view);
+    if(!dialog.open) dialog.showModal();
+  }
+
+  function renderCall(target,record,isPreview=false) {
+    const report=record.report_markdown??record.payload.full_analysis;
+    if(!report) {
+      renderLegacyCall(target,record,isPreview);
+      return;
+    }
+    const layout=element('div',undefined,'call-report-layout');
+    const tools=element('div',undefined,'actions call-report-tools');
+    tools.append(action('Полная расшифровка',()=>openExtra(record,'turns',isPreview)),
+      action('Подробный чек-лист',()=>openExtra(record,'checklist',isPreview)),
+      action('Действия и история',()=>openExtra(record,'operations',isPreview)));
+    // The contact remains available to authorized readers and outside the imported article.
+    if(record.customer_phone) tools.append(element('span',record.customer_phone,'muted call-report-phone'));
+    layout.append(tools,renderCallMarkdown(report));
+    target.append(layout);
+  }
+
+  function renderLegacyCall(target, record, isPreview=false) {
+    const {payload}=record;
+    const {parameters:p,overall:o,diagnostics:d}=payload;
+    const view=element('div',undefined,'call-blocks');
+    view.append(grid({'Продавец':record.seller_name??sellerName(record.seller_id??p.seller_id),
+      'Номер звонка':p.call_id,'Телефон клиента':record.customer_phone,'Клиент или CRM':p.customer_id,'Дата звонка':callDate(record),
+      'Анализ загружен':record.created_at ? formatDate(record.created_at) : 'Ожидает сохранения',
+      'Направление':p.call_type,'Модель':p.car_model,'Оценка':scoreText(record),
+      'Чек-лист':p.checklist_id?[p.checklist_id,p.checklist_version].join(' · '):'Качественный разбор'}));
+    if(p.analysis_status==='requires_clarification') view.append(element('p','Для подтверждения нужно уточнить исходные данные.','info'));
+    const key=customerKey(record);
+    if(!isPreview&&key) {
+      const history=calls.filter(row=>customerKey(row)===key);
+      group(view,`История клиента · звонков: ${history.length}`,clientHistory(history,record.id));
+    }
+    group(view,'Краткое резюме',element('p',bare(o.summary),'preserve'),true);
+    group(view,`Диалог · ${payload.turns.length} реплик`,renderTurns(payload));
+    group(view,'Потребности и ситуация клиента',grid(Object.fromEntries(Object.entries(concern).map(([key,title])=>[title,o[key]]))));
+    group(view,'Внутренний чек-лист',renderRows(payload.checklist,{criterion:'Критерий',status:'Статус',score:'Баллы',max_score:'Максимум',quote:'Цитата',justification:'Обоснование'}));
+    group(view,'Соблюдение регламентов',renderRows(payload.regulations,{rule:'Правило',source:'Источник',status:'Статус',quote:'Цитата',justification:'Обоснование'}));
+    group(view,'Диагностика переговоров',grid({'Интерес продавца':d.seller_interest,'Основание оценки':d.seller_interest_reason,
+      'Теплота в начале':d.customer_warmth_start,'Теплота в конце':d.customer_warmth_end,'Изменение теплоты':d.customer_warmth_change,
+      'Причина изменения':d.customer_warmth_reason,'Кто управляет диалогом':d.dialogue_control,'Основание':d.dialogue_control_reason,
+      'Потеря инициативы':d.initiative_loss,'Качество приглашения':d.invitation_quality,'Приглашение и визит':d.appointment_status,
+      'Следующий контакт':d.next_contact_status}),true);
+    group(view,'Фактические договорённости',renderRows(payload.agreements,{
+      agreement:'Договорённость',responsible:'Ответственный',agreed_date:'Дата',agreed_time:'Время',status:'Статус',quote:'Цитата'}),true);
+    group(view,'Сильные стороны и вывод',grid({'Сильные стороны':o.strengths,'Вывод':o.conclusion}));
+    group(view,'Ошибки и упущенные возможности',renderRows(payload.errors,{
+      skill:'Навык',quote:'Цитата',mistake:'Ошибка',consequence:'Последствие',correct_action:'Как исправить',priority:'Приоритет'}));
+    group(view,'Индивидуальная причина визита',renderRows(payload.visit,{
+      customer_need:'Потребность',visit_reason:'Причина визита',dealer_advantage:'Преимущество дилера',urgency_reason:'Зачем ехать сейчас',
+      example_phrase:'Пример фразы',expected_result:'Ожидаемый результат'}));
+    if(admin()) group(view,'Рекомендации ИИ по клиенту',renderRows(payload.actions,{
+      action:'Предложено ИИ',reason:'Причина',priority:'Приоритет',suggested_deadline:'Рекомендуемый срок',
+      example_phrase:'Фраза',expected_result:'Ожидаемый результат'}));
+    renderOperations(view,record,isPreview);
     target.append(view);
   }
 
   async function openCall(id) {
+    if($('calls-extra').open) $('calls-extra').close();
     const session=epoch;
     const record=read(await db.from('academy_calls').select('*').eq('id',id).single());
     if(epoch!==session) return;
@@ -494,10 +556,12 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
     target.replaceChildren();
     notice('','ok',$('calls-detail-error'));
     $('calls-detail-title').textContent=record.status==='draft'?'Черновик разбора звонка':'Разбор звонка';
+    $('calls-detail-title').classList.toggle('call-report-modal-label',Boolean(record.report_markdown));
     if(admin()&&record.status==='draft'&&record.payload.parameters.analysis_status==='ready') {
       target.append(localAction('Подтвердить анализ',async()=>{
         const parameters=record.customer_phone ? {...record.payload.parameters,customer_phone:record.customer_phone} : record.payload.parameters;
-        await rpc('import',{p_document:{...record.payload,parameters},p_operation:'confirm'});
+        const document={...record.payload,parameters,...(record.report_markdown?{full_analysis:record.report_markdown}:{})};
+        await rpc('import',{p_document:document,p_operation:'confirm'});
         await load();
         await openCall(id);
       },'calls-detail-error',''));
@@ -548,7 +612,9 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
         details.append(element('summary','Предпросмотр анализа'));
         renderCall(details,{...row.checked,payload:row.data},true);
         card.append(details);
-        if(row.result!=='published'&&row.checked.existing_status!=='published') {
+        if(row.result!=='published'&&row.checked.can_add_report) {
+          card.append(localAction('Добавить полный отчёт',()=>saveImport(row,'confirm'),'calls-import-error',''));
+        } else if(row.result!=='published'&&row.checked.existing_status!=='published') {
           const controls=element('div',undefined,'actions');
           if(row.data.parameters.analysis_status==='ready') controls.append(localAction('Подтвердить анализ',()=>saveImport(row,'confirm'),'calls-import-error',''));
           if(row.result!=='draft') controls.append(localAction('Сохранить черновик',()=>saveImport(row,'draft'),'calls-import-error'));
@@ -567,6 +633,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   }
 
   function openAction(row,manual=null,operation='edit') {
+    if($('calls-extra').open) $('calls-extra').close();
     const form=$('calls-action-form');
     form.reset();
     selectedAction={row,manual,operation,id:row?.id??crypto.randomUUID()};
@@ -588,6 +655,10 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   async function updateAction(row,operation,data) {
     await rpc('manage_action',{p_id:row.id,p_call:row.call_id,p_operation:operation,p_data:data});
     await load();
+    if($('calls-extra').open && operation==='start') {
+      const record=read(await db.from('academy_calls').select('*').eq('id',row.call_id).single());
+      openExtra(record,'operations',false);
+    }
   }
   async function saveAction(submitter,cancel=false) {
     const {row,manual,operation,id}=selectedAction;
@@ -607,6 +678,7 @@ export function createCalls({ db, admin, sellers, sellerName, pageRows, element,
   }
 
   function openOutcome(record) {
+    if($('calls-extra').open) $('calls-extra').close();
     const form=$('calls-outcome-form');
     outcomeCall=record;
     form.reset();

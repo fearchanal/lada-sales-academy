@@ -7,9 +7,9 @@
   <meta name="robots" content="noindex, nofollow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://ywyiemypzojrfsizxyuh.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Академия продаж · Автокласс РДС LADA</title>
-  <link rel="stylesheet" href="assets/academy.css?v=call-control">
+  <link rel="stylesheet" href="assets/academy.css?v=call-article">
   <script defer src="assets/supabase.js"></script>
-  <script type="module" src="assets/academy.mjs?v=call-phone"></script>
+  <script type="module" src="assets/academy.mjs?v=call-article"></script>
 </head>
 <body>
   <header class="masthead">
@@ -209,7 +209,7 @@
       <div class="panel-head"><h2 id="calls-import-title">Импорт анализов звонков</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
       <form id="calls-import-form" class="stack">
         <label>Файлы анализа XLSX<input name="workbooks" type="file" accept=".xlsx" multiple required></label>
-        <p class="muted">Один файл на звонок. Укажите телефон клиента в строке customer_phone. Если дата разговора неизвестна, оставьте её пустой.</p>
+        <p class="muted">Один файл на звонок. Формат 1.2 содержит лист «Полный анализ» с Markdown-отчётом. Прежние файлы также принимаются.</p>
         <button type="submit">Проверить файлы</button>
       </form>
       <p class="form-error" id="calls-import-error" hidden role="alert"></p>
@@ -221,6 +221,12 @@
       <div class="panel-head"><h2 id="calls-detail-title">Звонок</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
       <p class="form-error" id="calls-detail-error" hidden role="alert"></p>
       <div id="calls-detail-content" class="stack"></div>
+    </div>
+  </dialog>
+  <dialog id="calls-extra" aria-labelledby="calls-extra-title">
+    <div class="dialog-body stack">
+      <div class="panel-head"><h2 id="calls-extra-title">Дополнительные сведения</h2><button type="button" class="quiet close-dialog">Закрыть</button></div>
+      <div id="calls-extra-content" class="stack"></div>
     </div>
   </dialog>
   <dialog id="calls-action" aria-labelledby="calls-action-title">

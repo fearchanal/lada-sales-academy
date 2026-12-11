@@ -158,13 +158,16 @@ export function fields(rows, keys, sheet, optional = []) {
   return values;
 }
 
-export async function sheetsFrom(file, schema, rowLimit = 501) {
+export async function sheetsFrom(file, schema, rowLimit = 501, optional = []) {
   try {
     const { sheetNames, readSheet } = await openWorkbook(file, rowLimit);
-    if (sheetNames.length !== schema.length || schema.some(([name]) => !sheetNames.includes(name))) {
+    if (new Set(sheetNames).size !== sheetNames.length ||
+      sheetNames.some(name => !schema.some(([known]) => known === name)) ||
+      schema.some(([name]) => !optional.includes(name) && !sheetNames.includes(name))) {
       throw new Error(`Нужны листы ${schema.map(([name]) => '«' + name + '»').join(', ')}.`);
     }
     return await Promise.all(schema.map(async ([name, headers]) => {
+      if (!sheetNames.includes(name)) return null;
       const rows = await readSheet(name, headers.length);
       checkHeader(rows, 1, headers, name);
       return rows;
